@@ -7,7 +7,7 @@
 | Image | Branch | Latest | What it does |
 |---|---|---|---|
 | **Seed Max** | [`seed-max`](../../tree/seed-max) | v5.9 | SeedSigner 0.8.7 with a 3.5" resistive touch UI and a battery. Signs exactly like SeedSigner 0.8.7. |
-| **Anti-Klepto Check** | **[perseo-lab/anti-klepto-check](https://github.com/perseo-lab/anti-klepto-check)** | v7.10 | A separate image that **never signs**. It verifies transactions signed by *another* device (Coldcard Q, SeedSigner, Trezor) against your seed. Now in its own repository; the [`anti-klepto-check`](../../tree/anti-klepto-check) branch here stays at v7.8 for history. |
+| **Anti-Skippy Check** | **[perseo-lab/anti-skippy-check](https://github.com/perseo-lab/anti-skippy-check)** | [latest release](https://github.com/perseo-lab/anti-skippy-check/releases/latest) | A separate image that **never signs**. It verifies transactions signed by *another* device (Coldcard Q, SeedSigner, Trezor) against your seed. Formerly Anti-Klepto Check, now in its own repository, for Raspy Max and standard SeedSigner; the [`anti-klepto-check`](../../tree/anti-klepto-check) branch here stays at v7.8 for history. |
 
 ---
 
@@ -79,15 +79,15 @@ Tests: `tests/test_seedsigner_max*.py`, `tests/seedsigner_max_*.py`, `tests/test
 
 ---
 
-## Anti-Klepto Check
+## Anti-Skippy Check
 
-Anti-Klepto Check, the air-gapped verifier that checks what your hardware wallet actually signed (RFC 6979 nonces against covert channels such as [Dark Skippy](https://darkskippy.com/), SIGHASH_ALL, change, txid), has moved to its own repository: **[perseo-lab/anti-klepto-check](https://github.com/perseo-lab/anti-klepto-check)**. It runs on the same hardware as Seed Max, [Raspy Max](https://github.com/perseo-lab/raspy-max-hardware), from its own microSD. Releases, documentation and issues are there.
+Anti-Skippy Check (formerly Anti-Klepto Check), the air-gapped verifier that checks what your hardware wallet actually signed (RFC 6979 nonces against covert channels such as [Dark Skippy](https://darkskippy.com/), SIGHASH_ALL, change, txid), has moved to its own repository: **[perseo-lab/anti-skippy-check](https://github.com/perseo-lab/anti-skippy-check)**. It runs on the same hardware as Seed Max, [Raspy Max](https://github.com/perseo-lab/raspy-max-hardware), from its own microSD, and on standard SeedSigner hardware. Releases, documentation and issues are there.
 
 ---
 
 ## Status and honesty
 
-- **Experimental software built by one person.** It is tested by the author on his own device: a mainnet signing test with Seed Max and Sparrow, and device tests of Anti-Klepto Check with a Coldcard Q and Sparrow. **No human third party has audited it.** Start with a test seed and small amounts.
+- **Experimental software built by one person.** It is tested by the author on his own device: a mainnet signing test with Seed Max and Sparrow, and device tests of Anti-Skippy Check with a Coldcard Q and Sparrow. **No human third party has audited it.** Start with a test seed and small amounts.
 - **Developed with AI assistance** (Anthropic's Claude). Commits carry `Co-Authored-By` lines. The "independent reviews" mentioned in commit messages were separate AI-agent reviews, adversarial tests and mutation testing, not human audits. Every finding is reproduced as a regression test.
 - Seed Max's signing path is SeedSigner 0.8.7's, unchanged (see the `git diff` above), and the image's operating system is SeedSigner 0.8.7's, unchanged (see *Verify the image* below).
 
@@ -176,7 +176,7 @@ gpg --verify docs/DONATE.txt.asc
 
 ## License and credits
 
-MIT, like SeedSigner. Original code © 2021 SeedSigner contributors (see [`LICENSE.md`](LICENSE.md)). Seed Max and Anti-Klepto Check changes © 2026 Ollen_47, same license.
+MIT, like SeedSigner. Original code © 2021 SeedSigner contributors (see [`LICENSE.md`](LICENSE.md)). Seed Max and Anti-Klepto Check (now Anti-Skippy Check) changes © 2026 Ollen_47, same license.
 
 - [SeedSigner](https://github.com/SeedSigner/seedsigner): everything this is built on.
 - XPT2046 read sequence after Paul Stoffregen's XPT2046_Touchscreen (MIT).
