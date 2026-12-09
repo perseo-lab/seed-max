@@ -164,10 +164,12 @@ def test_psbt_math_readable():
 def test_language_chips():
     set_locale("en")
     s = splash()
-    check([c for c, _d, _t in seedmax.chip_rects(s.languages)] == ["en", "it", "fr", "es", "de"],
-          f"chips EN IT FR ES DE, in that order (detected also nl, ca): {s.languages}")
-    s = splash([("en", "en"), ("de", "de"), ("ja", "ja")])
-    check(s.languages == ["en", "de"], f"only detected languages get a chip: {s.languages}")
+    check([c for c, _d, _t in seedmax.chip_rects(s.languages)] == ["en", "it"],
+          f"0050: chips EN IT, in that order (detected also fr, es, de, nl, ca): {s.languages}")
+    s = splash([("en", "en"), ("it", "it"), ("ja", "ja")])
+    check(s.languages == ["en", "it"], f"only detected languages get a chip: {s.languages}")
+    s = splash([("en", "en"), ("de", "de"), ("fr", "fr")])
+    check(s.languages == [], f"no chip for a language the Max is not translated into: {s.languages}")
     s = splash([("en", "en")])
     check(s.languages == [], "only English in the image: no chips at all")
     before = R.canvas.copy()
@@ -273,10 +275,10 @@ def test_chip_sets_language_in_memory_only():
     written.clear()
     try:
         with patch("builtins.open", spy_open):
-            s.handle_touch(tap(*center(rects["de"])))
+            s.handle_touch(tap(*center(rects["it"])))
             control = len(written)
             settings.save()                      # the same conditions do save through Settings
-        check(settings.get_value(SettingsConstants.SETTING__LOCALE) == "de", "Persistent Settings on: DE chosen")
+        check(settings.get_value(SettingsConstants.SETTING__LOCALE) == "it", "Persistent Settings on: IT chosen")
         # 0032: Persistent Settings removed, so not even Settings.save() writes any more
         check(control == 0 and len(written) == 0, f"... and nothing written, by the chip ({control}) "
                                                    f"or by Settings.save() ({len(written) - control})")
@@ -682,6 +684,88 @@ def test_verified_address_whole():
     check(any(isinstance(c, FormattedAddress) for c in s.components), "standard profile: SeedSigner's own format")
 
 
+def test_every_address_whole():
+    """
+    0041: on the Max every address is shown whole, in groups of 4, as
+    large as fits: Will Send, Your Change / Self-Transfer (verified or not, 1 or 2 buttons),
+    Verify Address, Confirm Address (sign message). Nothing cut, nothing under the buttons.
+    """
+    from seedsigner.gui import components
+    from seedsigner.gui.components import FormattedAddress, SeedMaxGroupedAddress
+    from seedsigner.gui.screens import psbt_screens, seed_screens
+    from seedsigner.models.threads import ThreadsafeCounter
+    set_locale("en")
+    made = []
+    real_fit = components.seedmax_fit_address
+
+    def recording_fit(*args, **kwargs):
+        c = real_fit(*args, **kwargs)
+        made.append(c)
+        return c
+
+    addresses = dict(sample_addresses())
+    # 0043 (cross review): lengths 1 mod 4, whose last group is a single character
+    addresses["p2pkh 33"] = "1xY2CVzcLXJnxkbzkwj3rtXKRyHAJgcPq"
+    addresses["29 chars"] = "1xY2CVzcLXJnxkbzkwj3rtXKRyHAJ"
+    for n in (65, 66, 74, 90):
+        addresses[f"{n} chars"] = ("bcrt1z" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l" * 3)[:n]
+
+    def screens(address):
+        yield "Will Send", psbt_screens.PSBTAddressDetailsScreen(
+            title="Will Send (1 of 2)", amount=1234567, address=address, button_data=[ButtonOption("Next")])
+        yield "Self-Transfer verified", psbt_screens.PSBTChangeDetailsScreen(
+            title="Self-Transfer", amount=390, address=address, derivation_path_addr_index=4,
+            is_change_derivation_path=False, is_change_addr_verified=True, button_data=[ButtonOption("Next")])
+        yield "Change not verified, 2 buttons", psbt_screens.PSBTChangeDetailsScreen(
+            title="Your Change", amount=733543256, address=address, is_multisig=True, derivation_path_addr_index=17,
+            is_change_addr_verified=False,
+            button_data=[ButtonOption("Verify multisig change"), ButtonOption("Skip verification")])
+        yield "Verify Address", seed_screens.SeedAddressVerificationScreen(
+            address=address, derivation_path="m/48h/0h/0h/2h", script_type="Native Segwit", sig_type="Multisig",
+            network="M", is_mainnet=True, threadsafe_counter=ThreadsafeCounter(), verified_index=ThreadsafeCounter(),
+            button_data=[ButtonOption("Skip 10"), ButtonOption("Cancel")])
+        yield "Confirm Address", seed_screens.SeedSignMessageConfirmAddressScreen(
+            derivation_path="m/84h/0h/0h/0/0", address=address)
+
+    with patch.object(components, "seedmax_fit_address", recording_fit):
+        for name, address in addresses.items():
+            made.clear()
+            for screen_name, s in screens(address):
+                with R.lock:
+                    s._render()
+                a = made[-1]
+                drawn = [p[1] for p in a.text_params]
+                ok_text = "".join(drawn) == address and all(len(g) == 4 for g in drawn[:-1])
+                right = max(p[0][0] + len(p[1]) * a.char_width for p in a.text_params)
+                left = min(p[0][0] for p in a.text_params)
+                buttons_top = component_rect(s.buttons[0])[1]
+                if screen_name == "Will Send":
+                    body, (_x, body_y) = s.paste_images[-1]
+                    bottom = body_y + body.height
+                else:
+                    others = [c for c in s.components if c is not a and getattr(c, "screen_y", -1) > a.screen_y]
+                    bottom = a.screen_y + a.height
+                    if others:
+                        check(min(c.screen_y for c in others) >= bottom, f"{name} / {screen_name}: nothing drawn over the address")
+                        bottom = max(c.screen_y + c.height for c in others)
+                check(ok_text and a.font_size >= 18 and left >= 0 and right <= 480 and bottom <= buttons_top
+                      and not any(isinstance(c, FormattedAddress) for c in s.components),
+                      f"{name} ({len(address)}) / {screen_name}: whole, {a.font_size} px, {len(a.lines)} lines, "
+                      f"bottom {bottom} <= buttons {buttons_top}")
+    # the 42-character single-sig address: the large font everywhere
+    made.clear()
+    with patch.object(components, "seedmax_fit_address", recording_fit):
+        for _n, s in screens(addresses["main p2wpkh"]):
+            with R.lock:
+                s._render()
+    check(all(c.font_size == 24 for c in made), f"p2wpkh: 24 px on every screen ({[c.font_size for c in made]})")
+    # outside the Max: SeedSigner's own formats
+    with patch.object(hw_profile, "is_max_profile", lambda: False):
+        s = psbt_screens.PSBTChangeDetailsScreen(title="Your Change", amount=1, address=addresses["main p2wpkh"],
+                                                 is_change_addr_verified=True, button_data=[ButtonOption("Next")])
+        check(any(isinstance(c, FormattedAddress) for c in s.components), "standard profile: SeedSigner's own format")
+
+
 def test_word_screens_render():
     """ 0034: the AKC keyboard and the review drawn for real, in every language """
     from embit.wordlists.bip39 import WORDLIST
@@ -743,13 +827,14 @@ def test_settings_fixed_on_the_max():
     flips = {C.SETTING__MESSAGE_SIGNING: C.OPTION__ENABLED, C.SETTING__PRIVACY_WARNINGS: C.OPTION__DISABLED,
              C.SETTING__DIRE_WARNINGS: C.OPTION__DISABLED, C.SETTING__XPUB_QR_FORMAT: ["spl"],
              C.SETTING__CAMERA_ROTATION: 0, C.SETTING__MICROSD_TOAST_TIMER: C.MICROSD_TOAST_TIMER_FOREVER,
-             C.SETTING__PASSPHRASE: C.OPTION__REQUIRED, C.SETTING__DISPLAY_COLOR_INVERTED: C.OPTION__ENABLED}
+             C.SETTING__PASSPHRASE: C.OPTION__REQUIRED, C.SETTING__DISPLAY_COLOR_INVERTED: C.OPTION__ENABLED,
+             C.SETTING__ELECTRUM_SEEDS: C.OPTION__ENABLED}
     for attr, value in flips.items():
         settings.set_value(attr, value)
         check(settings.get_value(attr) == locked[attr], f"set_value can't move {attr}")
     _name, qr = Settings.parse_settingsqr("settings::v1 xpub_qr=spl xpub_details=D passphrase=R camera=0 "
                                           "priv_warn=D dire_warn=D partners=E rgb_inv=E sigs=ss scripts=nat "
-                                          "compact_seedqr=D bip85=D electrum=D denom=sats")
+                                          "compact_seedqr=D bip85=D electrum=E denom=sats")
     settings.update(qr)
     check(all(settings.get_value(a) == v for a, v in locked.items()), "a SettingsQR can't move any of them")
     check(settings.get_value(C.SETTING__BTC_DENOMINATION) == "sats", "... while the rest of the QR is applied")
@@ -765,12 +850,12 @@ def test_settings_fixed_on_the_max():
         view.run()
         return [b.button_label for b in seen["button_data"]]
 
-    flat = ["Bitcoin network", "Denomination display", "Touch calibration", "Battery", "Donate"]
+    flat = ["Bitcoin network", "Denomination display", "Brightness", "Battery", "Donate"]   # 0044: no Touch calibration; 0046: Brightness
     with patch.object(hw_profile, "has_battery_gauge", lambda: True):
         for vis in (C.VISIBILITY__GENERAL, C.VISIBILITY__ADVANCED, C.VISIBILITY__HARDWARE):
             got = labels(SettingsMenuView(visibility=vis))
             check(got == flat, f"0037: one Settings list, also when coming back from {vis}: {got}")
-    check(locked.get(C.SETTING__ELECTRUM_SEEDS) == C.OPTION__ENABLED, "0037: Electrum seeds fixed on")
+    check(locked.get(C.SETTING__ELECTRUM_SEEDS) == C.OPTION__DISABLED, "0049: Electrum seeds fixed off")
     check(locked.get(C.SETTING__BIP85_CHILD_SEEDS) == C.OPTION__ENABLED, "0037: BIP-85 fixed on (used from Tools)")
     check(C.SETTING__NETWORK not in locked, "0037: Bitcoin network in Settings, changeable")
     settings.set_value(C.SETTING__NETWORK, C.TESTNET)
@@ -780,7 +865,7 @@ def test_settings_fixed_on_the_max():
     settings.update({})
 
     # each button opens its own entry, back from an entry lands on it, the extra buttons route
-    from seedsigner.views.settings_views import (SettingsEntryUpdateSelectionView, TouchCalibrationView,
+    from seedsigner.views.settings_views import (SettingsEntryUpdateSelectionView, SeedMaxBrightnessView,
                                                  BatteryInfoView, DonateView)
     with patch.object(hw_profile, "has_battery_gauge", lambda: True):
         for i, label in enumerate(flat):
@@ -788,8 +873,8 @@ def test_settings_fixed_on_the_max():
             v.run_screen = lambda cls, i=i, **kw: i
             v.screen = MagicMock()
             dest = v.run()
-            if label in ("Touch calibration", "Battery", "Donate"):
-                want = {"Touch calibration": TouchCalibrationView, "Battery": BatteryInfoView, "Donate": DonateView}[label]
+            if label in ("Brightness", "Battery", "Donate"):
+                want = {"Brightness": SeedMaxBrightnessView, "Battery": BatteryInfoView, "Donate": DonateView}[label]
                 check(dest.View_cls is want, f"{label} -> {dest.View_cls.__name__}")
             else:
                 entry = SettingsDefinition.get_settings_entry(dest.view_args["attr_name"])
@@ -829,7 +914,7 @@ def test_message_signing_off_without_a_way_back():
 
 def test_tools_menu():
     """ 0037: the Max's own Tools; SeedSigner's Tools still filtered as a second guard """
-    from seedsigner.views import tools_views, seedmax_tools
+    from seedsigner.views import tools_views, seedmax_tools, seedmax_multisig
     from seedsigner.views.view import MainMenuView
     from seedsigner.views.scan_views import ScanAddressView
     from seedsigner.views.seed_views import SeedBIP85SelectNumWordsView, LoadSeedView
@@ -851,17 +936,19 @@ def test_tools_menu():
     with patch.object(hw_profile, "is_max_profile", lambda: False):
         check(v.run().View_cls is tools_views.ToolsMenuView, "standard profile: SeedSigner's Tools")
 
-    expected = {"Calc 12th/24th word": tools_views.ToolsCalcFinalWordNumWordsView,
-                "Address explorer": tools_views.ToolsAddressExplorerSelectSourceView,
+    from seedsigner.views import seedmax_builder
+    expected = {"Address explorer": tools_views.ToolsAddressExplorerSelectSourceView,      # 0049: the order
                 "Verify address": ScanAddressView,
-                "BIP-85 child seed": seedmax_tools.SeedMaxBIP85SelectSeedView}
+                "Seed builder": seedmax_builder.SeedMaxBuilderMenuView,
+                "BIP-85 child seed": seedmax_tools.SeedMaxBIP85SelectSeedView,
+                "Multisig coordinator": seedmax_multisig.SeedMaxMultisigPolicyView}
     for i, (label, view_cls) in enumerate(expected.items()):
         picks[:] = [i]
         with patch.object(seedmax_tools, "ButtonListScreen", FakeScreen):
             dest = seedmax_tools.SeedMaxToolsMenuView().run()
         check([b.button_label for b in shown["button_data"]] == list(expected), f"Tools: {[b.button_label for b in shown['button_data']]}")
         check(dest.View_cls is view_cls, f"tap {i} ({label}) -> {dest.View_cls.__name__}")
-    for odd in (4, 99, True, None, -1, RET_CODE__BACK_BUTTON, RET_CODE__POWER_BUTTON):
+    for odd in (5, 99, True, None, -1, RET_CODE__BACK_BUTTON, RET_CODE__POWER_BUTTON):
         picks[:] = [odd]
         with patch.object(seedmax_tools, "ButtonListScreen", FakeScreen):
             dest = seedmax_tools.SeedMaxToolsMenuView().run()
@@ -910,8 +997,15 @@ def test_tools_menu():
 
 
 def test_load_seed_menu():
-    """ 0037: Load a seed without "Create a seed", with "Enter Electrum seed" """
-    from seedsigner.views import seed_views
+    """
+    0037: Load a seed without "Create a seed". 0049: without "Enter Electrum seed", and with
+    the Max's own entries at the end: "Scan multisig descriptor" (only with nothing in
+    memory) and "Calc 12th/24th word"
+    """
+    from seedsigner.models.seed import Seed
+    from seedsigner.views import seed_views, seedmax_menus, seedmax_wallets
+    from seedsigner.controller import Controller
+    from seedsigner.views.view import Destination
     shown = {}
     picks = []
 
@@ -923,19 +1017,117 @@ def test_load_seed_menu():
         def display(self):
             return picks.pop(0)
 
-    want = {"Scan a SeedQR": "ScanSeedQRView", "Enter 12-word seed": "SeedMnemonicEntryView",
-            "Enter 24-word seed": "SeedMnemonicEntryView", "Enter Electrum seed": "SeedElectrumMnemonicStartView"}
-    for i, (label, view_name) in enumerate(want.items()):
-        picks[:] = [i]
+    def run(pick):
+        picks[:] = [pick]
         with patch.object(seed_views, "ButtonListScreen", FakeScreen):
-            dest = seed_views.LoadSeedView().run()
-        check([b.button_label for b in shown["button_data"]] == list(want), f"Load a seed: {[b.button_label for b in shown['button_data']]}")
-        check(dest.View_cls.__name__ == view_name, f"{label} -> {dest.View_cls.__name__}")
-    for odd in (4, 9, None):
-        picks[:] = [odd]
+            return Destination(seed_views.LoadSeedView).run()
+
+    controller = Controller.get_instance()
+    typed = {"Scan a SeedQR": "ScanSeedQRView", "Enter 12-word seed": "SeedMnemonicEntryView",
+             "Enter 24-word seed": "SeedMnemonicEntryView"}
+    seeds_before = list(controller.storage.seeds)
+    try:
+        for in_memory, added in ((False, {"Scan multisig descriptor": "SeedMaxScanDescriptorView",
+                                          "Calc 12th/24th word": "ToolsCalcFinalWordNumWordsView"}),
+                                 (True, {"Calc 12th/24th word": "ToolsCalcFinalWordNumWordsView"})):
+            controller.storage.seeds[:] = [Seed(["abandon"] * 11 + ["about"])] if in_memory else []
+            want = dict(typed, **added)
+            for i, (label, view_name) in enumerate(want.items()):
+                dest = run(i)
+                labels = [b.button_label for b in shown["button_data"]]
+                check(labels == list(want), f"Load a seed, {'a seed' if in_memory else 'nothing'} in memory: {labels}")
+                check(dest.View_cls.__name__ == view_name, f"{label} -> {dest.View_cls.__name__}")
+                check("Enter Electrum seed" not in labels and "Create a seed" not in labels, "no Electrum seed, no Create a seed")
+            for odd in (len(want), 9, None, True, -1):
+                dest = run(odd)
+                check(dest.View_cls.__name__ == "BackStackView", f"choice {odd!r}: back, never an entry that was not shown")
+        # review of 0049: a multisig wallet alone in memory, or the menu opened to load a BIP-85
+        # parent: no "Scan multisig descriptor" here
+        short = list(typed) + ["Calc 12th/24th word"]
+        controller.storage.seeds[:] = []
+        wallets_before = list(seedmax_wallets.wallets(controller))
+        seedmax_wallets.wallets(controller)[:] = [object()]
+        run(0)
+        check([b.button_label for b in shown["button_data"]] == short, "Load a seed with only a wallet in memory: no descriptor scan")
+        seedmax_wallets.wallets(controller)[:] = wallets_before
+        from seedsigner.views import seedmax_tools
+        controller.back_stack.append(Destination(seedmax_tools.SeedMaxBIP85SelectSeedView))
+        run(0)
+        check([b.button_label for b in shown["button_data"]] == short, "Load a seed for a BIP-85 parent: no descriptor scan")
+        controller.back_stack.pop()
+        # an added entry: the View itself answers BACK (it stays in the history), the flow goes on
+        controller.storage.seeds[:] = []
+        picks[:] = [4]
+        view = seed_views.LoadSeedView()
         with patch.object(seed_views, "ButtonListScreen", FakeScreen):
-            dest = seed_views.LoadSeedView().run()
-        check(dest.View_cls.__name__ == "BackStackView", f"choice {odd!r}: back, never Create a seed")
+            own = view.run()
+        check(own.View_cls.__name__ == "BackStackView" and view.seedmax_after_run.View_cls.__name__ == "ToolsCalcFinalWordNumWordsView",
+              "Calc 12th/24th word: SeedSigner's View is told BACK, the Max sends the flow on")
+        # the standard profile shows SeedSigner's own menu
+        with patch.object(hw_profile, "is_max_profile", lambda: False):
+            check(seedmax_menus.added_entries(view) == [] and not seedmax_menus.applies(view, {"button_data": []}),
+                  "standard profile: nothing added, nothing hidden")
+    finally:
+        controller.storage.seeds[:] = seeds_before
+    check(seedmax_menus.CALC_FINAL_WORD.button_label == "Calc 12th/24th word"
+          and seedmax_wallets.SeedMaxSeedsMenuView.SCAN_DESCRIPTOR.button_label == "Scan multisig descriptor", "the labels of the added entries")
+
+
+def test_load_seed_added_entries_in_the_main_loop():
+    """
+    0049: the entries the Max adds to Load a seed, through the Controller's real loop and
+    the real screens (only `display()` is scripted): the menu stays in the history, so Back
+    from "Calc 12th/24th word" returns to it
+    """
+    from seedsigner.controller import Controller
+    from seedsigner.gui.screens import screen as screen_module
+    from seedsigner.gui.screens.screen import RET_CODE__BACK_BUTTON, BaseScreen
+    from seedsigner.views.view import Destination, MainMenuView
+
+    class ScriptEnd(BaseException):
+        pass
+
+    seen, script = [], []
+
+    def display(self):
+        seen.append((type(self).__name__, getattr(self, "title", None), [b.button_label for b in getattr(self, "button_data", None) or []]))
+        if not script:
+            raise ScriptEnd()
+        return script.pop(0)
+
+    controller = Controller.get_instance()
+    seeds_before = list(controller.storage.seeds)
+    controller.storage.seeds[:] = []
+    owners = [cls for cls in vars(screen_module).values()
+              if isinstance(cls, type) and issubclass(cls, BaseScreen) and "display" in vars(cls)]
+    from seedsigner.views import seedmax_wallets
+
+    def scan_descriptor(self):
+        # the scanner itself needs the camera: the test ends where its View starts
+        seen.append((type(self).__name__, None, []))
+        raise ScriptEnd()
+
+    patches = [patch.object(cls, "display", display) for cls in owners]
+    patches.append(patch.object(seedmax_wallets.SeedMaxScanDescriptorView, "run", scan_descriptor))
+    patches.append(patch.object(OpeningSplashView, "run", lambda self: None))
+    for p in patches:
+        p.start()
+    try:
+        script[:] = [1, 4, RET_CODE__BACK_BUTTON, 3]
+        try:
+            controller.start(initial_destination=Destination(MainMenuView))
+        except ScriptEnd:
+            pass
+    finally:
+        for p in patches:
+            p.stop()
+        controller.storage.seeds[:] = seeds_before
+    load = ["Scan a SeedQR", "Enter 12-word seed", "Enter 24-word seed", "Scan multisig descriptor", "Calc 12th/24th word"]
+    check([title for _name, title, _labels in seen[:4]] == ["Home", "Load a Seed", "Mnemonic Length", "Load a Seed"] and len(seen) == 5,
+          f"Home > Seeds > Calc 12th/24th word > Back > Scan multisig descriptor: {[(n, t) for n, t, _l in seen]}")
+    check(seen[1][2] == load and seen[3][2] == load, f"Load a seed as shown, before and after Back: {seen[1][2]}")
+    check(seen[2][2] == ["12 words", "24 words"], "Calc 12th/24th word: SeedSigner's own length menu")
+    check(seen[4][0] == "SeedMaxScanDescriptorView", f"Scan multisig descriptor opens the Max's descriptor scan: {seen[4][0]}")
 
 
 def test_qr_density_on_the_qr_screen():

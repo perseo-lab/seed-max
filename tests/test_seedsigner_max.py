@@ -315,7 +315,7 @@ def test_to_screen_clamps_to_the_display():
 
 def test_built_in_calibration_maps_the_touch_test_presses_onto_their_targets():
     """
-    Raw medians of the 29 Oct 2026 touch test (taken with MADCTL 0xE8), through the
+    Raw medians of the first touch test (taken with MADCTL 0xE8), through the
     calibration in the image. The image is now turned 180 degrees (MADCTL 0x28): the
     same spots of the glass are now at (479 - x, 319 - y).
     """
@@ -330,8 +330,8 @@ def test_built_in_calibration_maps_the_touch_test_presses_onto_their_targets():
         assert abs(x - tx) <= 10 and abs(y - ty) <= 10, (raw, (x, y), (tx, ty))
 
 
-# The two four-cross calibrations of 6 Nov 2026 (MADCTL 0x28, stylus, device held as in use)
-CALIBRATIONS_6_NOV = (
+# The two four-cross calibrations (MADCTL 0x28, stylus, device held as in use)
+CALIBRATIONS_FOUR_CROSS = (
     (-0.12769, 0.00035, 502.21, 0.00037, 0.08675, -24.75),
     (-0.12783, 0.00045, 501.74, -0.00015, 0.08551, -22.75),
 )
@@ -352,32 +352,32 @@ def _distance_px(cal_a, cal_b, point):
     return math.hypot(ox - point[0], oy - point[1])
 
 
-def test_calibration_is_the_mean_of_the_6_nov_measurements():
+def test_calibration_is_the_mean_of_the_four_cross_measurements():
     """ 0026: the image carries the mean of the two calibrations measured in the current orientation """
     from seedsigner.hardware import hw_profile
-    for value, first, second in zip(hw_profile.TOUCH_CALIBRATION, *CALIBRATIONS_6_NOV):
+    for value, first, second in zip(hw_profile.TOUCH_CALIBRATION, *CALIBRATIONS_FOUR_CROSS):
         assert abs(value - (first + second) / 2) <= 0.005 + 1e-9 * abs(value)
     built_in = TouchCalibration.from_tuple(hw_profile.TOUCH_CALIBRATION)
-    for measured in CALIBRATIONS_6_NOV:
+    for measured in CALIBRATIONS_FOUR_CROSS:
         worst = max(_distance_px(built_in, TouchCalibration.from_tuple(measured), p) for p in _screen_points())
         assert worst < 3.0, worst          # each measurement within 3 px of the mean everywhere
 
 
-def test_turned_29_oct_calibration_was_off_on_the_word_list():
+def test_turned_first_calibration_was_off_on_the_word_list():
     """
-    Why 0026 recalibrated: the 29 Oct calibration turned by arithmetic (0018) puts a tap on
-    the word list (x 428, y 185) 3-5 px lower than both 6 Nov measurements do, and they
+    Why 0026 recalibrated: the first calibration turned by arithmetic (0018) puts a tap on
+    the word list (x 428, y 185) 3-5 px lower than both four-cross measurements do, and they
     agree with each other there within 1.5 px.
     """
-    turned_29_oct = TouchCalibration(-0.12749, -0.00182, 508.54, -0.00066, 0.08586, -18.51)
-    first, second = (TouchCalibration.from_tuple(c) for c in CALIBRATIONS_6_NOV)
+    turned_first = TouchCalibration(-0.12749, -0.00182, 508.54, -0.00066, 0.08586, -18.51)
+    first, second = (TouchCalibration.from_tuple(c) for c in CALIBRATIONS_FOUR_CROSS)
     for measured in (first, second):
-        # The raw reading the 6 Nov calibration maps onto (428, 185), through the old one
+        # The raw reading the four-cross calibration maps onto (428, 185), through the old one
         a, b, c, d, e, f = measured.as_tuple()
         det = a * e - b * d
         x, y = 428 - c, 185 - f
         raw_x, raw_y = (e * x - b * y) / det, (-d * x + a * y) / det
-        old_y = turned_29_oct.d * raw_x + turned_29_oct.e * raw_y + turned_29_oct.f
+        old_y = turned_first.d * raw_x + turned_first.e * raw_y + turned_first.f
         assert 3.0 <= old_y - 185 <= 5.5, old_y
     assert _distance_px(first, second, (428, 185)) < 1.5
 

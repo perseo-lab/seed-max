@@ -2,7 +2,7 @@
 SeedSigner Max v5: QR scanner zoom (camera ISP crop) for small QR codes.
 
 The decode test simulates the camera chain on a small address QR code, the case found
-with Sparrow's Receive tab (2 Nov 2026): the sensor sees the screen through the lens
+with Sparrow's Receive tab: the sensor sees the screen through the lens
 (a little blur), the image processor crops the zoom region and scales it down to the
 320 x 320 capture, and zbar (the same pyzbar SeedSigner uses) decodes the frame.
 """

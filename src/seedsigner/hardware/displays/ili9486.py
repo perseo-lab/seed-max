@@ -45,6 +45,7 @@ import spidev
 from seedsigner.hardware import hw_profile
 from seedsigner.hardware.displays.display_driver import BaseDisplayDriver
 from seedsigner.hardware.displays.st7796 import image_to_rgb565_be
+from seedsigner.hardware.displays import seedmax_brightness
 
 
 # Command set (ILI9486 datasheet)
@@ -173,7 +174,8 @@ class ILI9486(BaseDisplayDriver):
         if imwidth != self.width or imheight != self.height:
             raise ValueError(f"Image must be same dimensions as display ({self.width}x{self.height}).")
 
-        self._write_region(0, 0, self.width, self.height, image_to_rgb565_be(image))
+        # Seed Max (0046): the session's brightness (the canvas itself is never changed)
+        self._write_region(0, 0, self.width, self.height, image_to_rgb565_be(seedmax_brightness.apply(image)))
 
 
     def show_rows(self, image, y1: int, y2: int):
@@ -187,7 +189,7 @@ class ILI9486(BaseDisplayDriver):
         if not 0 <= y1 <= y2 < self.height:
             raise ValueError(f"Rows {y1}..{y2} outside the display")
         rows = image.crop((0, y1, self.width, y2 + 1))
-        self._write_region(0, y1, self.width, y2 - y1 + 1, image_to_rgb565_be(rows))
+        self._write_region(0, y1, self.width, y2 - y1 + 1, image_to_rgb565_be(seedmax_brightness.apply(rows)))
 
 
     def _write_region(self, x0: int, y0: int, width: int, height: int, pixels: bytes):

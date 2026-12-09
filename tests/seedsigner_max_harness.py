@@ -339,7 +339,7 @@ def test_boot_calibration_view():
     hw.touch_device_failed = True            # no panel: the view must not get stuck
     try:
         check(TouchCalibrationView(at_boot=True).run().View_cls == MainMenuView, "boot calibration continues to the main menu")
-        check(TouchCalibrationView().run().View_cls == SettingsMenuView, "from Settings it goes back to Settings")
+        check(TouchCalibrationView().run().View_cls == SettingsMenuView, "outside the boot it goes back to Settings")
     finally:
         hw.touch_device = saved
         hw.touch_device_failed = False
@@ -667,7 +667,7 @@ def test_mnemonic_entry_screen():
 # ---------------------------------------------------------------------------------------
 def test_word_tap_with_a_landing_offset():
     """
-    0026, the report of 6 Nov 2026 end to end: real HardwareButtons, real seed word
+    0026, the report end to end: real HardwareButtons, real seed word
     screen, taps replayed in real time. The stylus lands 12 px below the second word (the
     first readings of a press are pulled off) and then settles on it: the word is chosen.
     Before 0026 the tap was hit-tested at the landing point, in the dead band below it.
@@ -1432,7 +1432,8 @@ def _test_carrier_power_pins(GPIO, power, levels):
 def test_no_io_test_on_the_max():
     """
     0030: the I/O test shows the classic joystick and KEY1-3, which the Max does not
-    have: it is not in the Settings menu (the touch is checked from Touch calibration)
+    have: it is not in the Settings menu. 0044: neither is Touch calibration (it only
+    lasted until power-off; the calibration is built into the image)
     """
     from seedsigner.gui.screens.screen import RET_CODE__BACK_BUTTON
     from seedsigner.views import settings_views
@@ -1451,9 +1452,9 @@ def test_no_io_test_on_the_max():
     general = menu(SettingsConstants.VISIBILITY__GENERAL)
     # Seed Max (0037): one Settings list, no Advanced submenu
     check(hw_profile.is_max_profile() and "I/O test" not in general and "Advanced" not in general
-          and "Touch calibration" in general, f"Settings menu without I/O test: {general}")
+          and "Touch calibration" not in general, f"Settings menu without I/O test and calibration: {general}")
     hardware = menu(SettingsConstants.VISIBILITY__HARDWARE)
-    check("Touch calibration" in hardware, f"Advanced > Hardware still has Touch calibration: {hardware}")
+    check("Touch calibration" not in hardware, f"0044: no Touch calibration from any visibility: {hardware}")
 
 
 

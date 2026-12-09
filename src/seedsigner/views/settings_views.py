@@ -17,6 +17,8 @@ class SettingsMenuView(View):
     HARDWARE = ButtonOption("Hardware", right_icon_name=SeedSignerIconConstants.CHEVRON_RIGHT)
     IO_TEST = ButtonOption("I/O test")
     TOUCH_CALIBRATION = ButtonOption("Touch calibration")   # SeedSigner Max
+    BRIGHTNESS = ButtonOption("Brightness")                 # Seed Max (0046)
+    BRIGHTNESS_ATTR = "seedmax_brightness"                  # Seed Max (0046): `selected_attr` coming back from it
     BATTERY = ButtonOption("Battery")                       # SeedSigner Max v5
     DONATE = ButtonOption("Donate")
 
@@ -55,7 +57,7 @@ class SettingsMenuView(View):
             next_destination = Destination(SettingsMenuView, view_args={"visibility": SettingsConstants.VISIBILITY__ADVANCED})
 
             # SeedSigner Max (0030): the I/O test shows the classic joystick and KEY1-3,
-            # which the Max does not have; the touch is checked from "Touch calibration"
+            # which the Max does not have
             from seedsigner.hardware import hw_profile
             if not hw_profile.is_max_profile():
                 button_data.append(self.IO_TEST)
@@ -73,8 +75,6 @@ class SettingsMenuView(View):
             next_destination = None
 
             from seedsigner.hardware import hw_profile
-            if hw_profile.is_max_profile():
-                button_data.append(self.TOUCH_CALIBRATION)
             if hw_profile.has_battery_gauge():
                 button_data.append(self.BATTERY)
 
@@ -129,11 +129,16 @@ class SettingsMenuView(View):
 
     def run_seedmax(self):
         """
-        Seed Max (0037, 13 Nov 2026): one Settings list, no Advanced or Hardware
+        Seed Max (0037): one Settings list, no Advanced or Hardware
         submenus. Bitcoin network first, then the other general and advanced entries
-        (not the language: it comes from the splash chips), then Touch calibration,
+        (not the language: it comes from the splash chips), then Brightness (0046),
         Battery and Donate. Coming back from an entry of any visibility lands here, on
         that entry.
+
+        Seed Max v5.13 (0044): no "Touch calibration" entry. Without
+        persistent settings a calibration made here only lasted until power-off, and the
+        panel's calibration is built into the image (hw_profile.TOUCH_CALIBRATION). A new
+        panel is calibrated with hw_profile.TOUCH_CALIBRATE_AT_BOOT, before building.
         """
         from seedsigner.hardware import hw_profile
         settings_entries = [
@@ -148,7 +153,9 @@ class SettingsMenuView(View):
             if self.selected_attr and entry.attr_name == self.selected_attr:
                 selected_button = i
                 break
-        button_data.append(self.TOUCH_CALIBRATION)
+        button_data.append(self.BRIGHTNESS)
+        if self.selected_attr == self.BRIGHTNESS_ATTR:
+            selected_button = len(button_data) - 1
         if hw_profile.has_battery_gauge():
             button_data.append(self.BATTERY)
         button_data.append(self.DONATE)
@@ -170,13 +177,50 @@ class SettingsMenuView(View):
             return Destination(MainMenuView)
         choice = button_data[selected_menu_num]
         if selected_menu_num >= len(settings_entries):
-            if choice == self.TOUCH_CALIBRATION:
-                return Destination(TouchCalibrationView)
+            if choice == self.BRIGHTNESS:
+                return Destination(SeedMaxBrightnessView, view_args=dict(parent_initial_scroll=initial_scroll))
             if choice == self.BATTERY:
                 return Destination(BatteryInfoView)
             return Destination(DonateView)
         return Destination(SettingsEntryUpdateSelectionView, view_args=dict(
             attr_name=settings_entries[selected_menu_num].attr_name, parent_initial_scroll=initial_scroll))
+
+
+
+class SeedMaxBrightnessView(View):
+    """
+    Seed Max (0046): Settings > Brightness, for this session only
+    (hardware/displays/seedmax_brightness.py). The current level is checked; choosing
+    a level applies it at once and stays here, so the effect can be seen and changed
+    again. Back returns to Settings, on Brightness. Every boot starts at 100 %; QR
+    codes are always at full brightness.
+    """
+    def __init__(self, parent_initial_scroll: int = 0, selected_button: int = None):
+        super().__init__()
+        self.parent_initial_scroll = parent_initial_scroll
+        self.selected_button = selected_button
+
+
+    def run(self):
+        from seedsigner.hardware.displays import seedmax_brightness
+        levels = seedmax_brightness.LEVELS
+        current = seedmax_brightness.level()
+        checked = levels.index(current) if current in levels else 0
+        selected = self.selected_button if self.selected_button is not None else checked
+        ret = self.run_screen(
+            settings_screens.SettingsEntryUpdateSelectionScreen,
+            display_name=_("Brightness"),
+            button_data=[ButtonOption(f"{p} %") for p in levels],
+            selected_button=selected,
+            checked_buttons=[checked],
+            settings_entry_type=SettingsConstants.TYPE__SELECT_1,
+        )
+        if isinstance(ret, int) and not isinstance(ret, bool) and 0 <= ret < len(levels):
+            seedmax_brightness.set_level(levels[ret])
+            return Destination(SeedMaxBrightnessView, view_args=dict(
+                parent_initial_scroll=self.parent_initial_scroll, selected_button=ret), skip_current_view=True)
+        return Destination(SettingsMenuView, view_args=dict(
+            selected_attr=SettingsMenuView.BRIGHTNESS_ATTR, initial_scroll=self.parent_initial_scroll))
 
 
 

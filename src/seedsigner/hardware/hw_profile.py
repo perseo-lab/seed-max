@@ -56,13 +56,13 @@ ILI9486_PIN_RST = 22  # BCM 25
 # 0xE8 = landscape (MY | MX | MV | BGR): rotation 0 of the Linux driver, with the
 # board's header (and so the Pi and the UPS HAT) at the top edge.
 # 0x28 = (MV | BGR): the same landscape turned 180 degrees (MY and MX flip both axes),
-# the header at the bottom edge. The SeedSigner Max uses 0x28 (1 Nov 2026): the Pi + HAT
+# the header at the bottom edge. The SeedSigner Max uses 0x28: the Pi + HAT
 # block rests in the hand at the bottom and the camera ends up on the top edge.
 # Changing it means turning TOUCH_CALIBRATION too (see there) or recalibrating.
 ILI9486_MADCTL = 0x28
 
 # SPI clock for the pixel data (commands stay at 10 MHz). The converter, not the
-# ILI9486, sets the limit. Measured on this board (1 Nov 2026, 320 px camera preview):
+# ILI9486, sets the limit. Measured on this board (320 px camera preview):
 # 16 MHz 2.7 fps, 24 MHz 3.2 fps, 32 MHz 3.4 fps, clean image at all three. 24 MHz: most
 # of the gain, with margin below the converter's limit. Settings > Advanced > Hardware >
 # Display speed changes it until the next restart. (The Pi Zero divides its core clock
@@ -81,7 +81,7 @@ ST7796_PIN_BL = 18    # BCM 24 (the MSP4021 switches the backlight with a transi
 
 # 0x28 = landscape (MV | BGR). Use 0xE8 (MY | MX | MV | BGR) if the image is upside down
 # because of how the panel is mounted in your enclosure. If you flip it, recalibrate the
-# touch screen (Settings > Advanced > Hardware > Touch calibration).
+# touch screen (TOUCH_CALIBRATE_AT_BOOT below; Settings has no calibration entry, 0044).
 ST7796_MADCTL = 0x28
 
 # Most ST7796S modules expect BGR subpixel order (bit 0x08 of MADCTL, already set above).
@@ -121,18 +121,18 @@ TOUCH_PRESSURE_THRESHOLD = 400
 #   x = A*raw_x + B*raw_y + C
 #   y = D*raw_x + E*raw_y + F
 # This panel (Waveshare 3.5inch RPi LCD (A)), MADCTL 0x28 (image turned 180 degrees, Pi
-# and HAT at the bottom edge). Mean of two four-cross calibrations of 6 Nov 2026, made
+# and HAT at the bottom edge). Mean of two four-cross calibrations, made
 # with the stylus with the device held as in use (max error 0.4 px and 1.4 px; the two
 # agree within 4.7 px everywhere, 1.9 px on average):
 #   (-0.12769, 0.00035, 502.21, 0.00037, 0.08675, -24.75)
 #   (-0.12783, 0.00045, 501.74, -0.00015, 0.08551, -22.75)
-# History: the 29 Oct 2026 calibration was made with MADCTL 0xE8,
+# History: the first calibration was made with MADCTL 0xE8,
 #   (0.12749, 0.00182, -29.54, 0.00066, -0.08586, 337.51),
 # and only turned by arithmetic when the image was turned (0018: A, B, D, E change sign,
 # C -> 479 - C, F -> 319 - F). Measured in use, that turned value read taps 3-5 px too
 # low on the word list and up to ~6 px off near the top edge.
-# Recalibrate (Settings > Advanced > Hardware > Touch calibration) if the panel or
-# MADCTL ever changes.
+# Recalibrate (TOUCH_CALIBRATE_AT_BOOT below, then rebuild) if the panel or MADCTL ever
+# changes. Settings has no calibration entry since 0044: it only lasted until power-off.
 TOUCH_CALIBRATION = (
     -0.12776, 0.00040, 501.98,              # A, B, C
     0.00011, 0.08613, -23.75,               # D, E, F
@@ -150,7 +150,7 @@ TOUCH_CALIBRATE_AT_BOOT = False
 # the end, the least-squares fit of the five points. It uses raw readings only, so it
 # works whatever TOUCH_CALIBRATION says. It also shows a strip of color bars (red,
 # green, blue, white, orange, black) to check the display's colors. Set to False once
-# the touch screen reads correctly. Done (29 Oct 2026): False.
+# the touch screen reads correctly. Done: False.
 TOUCH_RAW_TEST_AT_BOOT = False
 
 
@@ -175,7 +175,7 @@ BATTERY_INA219_ADDRESSES = (0x43, 0x42, 0x41, 0x40)
 # the chip for 0.01 ohm ("16V 5A": calibration 26868 with 0.1524 mA per bit, i.e.
 # 0.04096 / (26868 x 0.0001524 A) = 0.01 ohm), and the device agrees: with 0.1 ohm the
 # Pi + display on battery read -45 mA and charging +32..+44 mA, ten times too little;
-# with 0.01 ohm, -450 mA and +320..+440 mA (Battery screen, 1 Nov 2026).
+# with 0.01 ohm, -450 mA and +320..+440 mA (Battery screen).
 BATTERY_SHUNT_OHM = 0.01
 # Voltage drop of the loaded cell, added back before estimating the charge left
 BATTERY_INTERNAL_OHM = 0.15
@@ -218,7 +218,7 @@ CAMERA_FPS_OVERLAY = False
 
 # Square camera frames for the QR scanner, one of 480, 400, 320 (stock SeedSigner: 480).
 # Fewer pixels = less work per frame for the Pi Zero's single core (rotation, scaling,
-# decoding). Measured on this board (1 Nov 2026), decoder / preview fps: 480 px 5.1 / 2.3,
+# decoding). Measured on this board, decoder / preview fps: 480 px 5.1 / 2.3,
 # 400 px 7.3 / 2.5, 320 px 9.4 / 2.7; a SeedQR is read at once at 320 px.
 # Settings > Advanced > Hardware > Camera resolution changes it until the next restart.
 CAMERA_RESOLUTION = 320
@@ -230,7 +230,7 @@ CAMERA_RESOLUTION = 320
 # Settings > Advanced > Camera rotation changes it until the next restart.
 CAMERA_ROTATION = 270
 
-# QR scanner zoom (2 Nov 2026): the camera's own image processor crops the middle of the
+# QR scanner zoom: the camera's own image processor crops the middle of the
 # sensor before scaling it to CAMERA_RESOLUTION (Camera.set_zoom), so a small QR code
 # fills more of the frame at no CPU cost. 1 = the whole field (stock). The zoom button
 # at the top right of the scan preview cycles CAMERA_ZOOM_STEPS; the choice stays until

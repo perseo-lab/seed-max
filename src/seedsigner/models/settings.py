@@ -49,6 +49,10 @@ class Settings(Singleton):
             gettext.bindtextdomain('messages', localedir=path)
             gettext.textdomain('messages')
 
+            # Seed Max (0050): the Max's own translation table in front of the catalogs
+            from seedsigner.gui import seedmax_l10n
+            seedmax_l10n.install()
+
             # Load default/persistent locale setting
             settings.load_locale()
 
@@ -173,6 +177,14 @@ class Settings(Singleton):
         if not SettingsConstants.PERSISTENT_SETTINGS_AVAILABLE:
             # Seed Max (0032): whatever a SettingsQR asks, persistence stays off
             new_settings[SettingsConstants.SETTING__PERSISTENT_SETTINGS] = SettingsConstants.OPTION__DISABLED
+
+        from seedsigner.hardware import hw_profile
+        if hw_profile.is_max_profile():
+            # Seed Max (0050): the language is the one chosen on the splash, English or
+            # Italian. A SettingsQR doesn't change it: it can't set a language the Max is
+            # not translated into, and one that names no language doesn't reset it
+            new_settings[SettingsConstants.SETTING__LOCALE] = self._data.get(
+                SettingsConstants.SETTING__LOCALE, SettingsConstants.LOCALE__ENGLISH)
 
         for key, value in new_settings.items():
             self.set_value(key, value)

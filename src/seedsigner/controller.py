@@ -109,21 +109,84 @@ class Controller(Singleton):
 
     # TODO: Refactor these flow-related attrs that survive across multiple Screens.
     # TODO: Should all in-memory flow-related attrs get wiped on MainMenuView?
-    psbt: PSBT = None
+    _psbt: PSBT = None
     psbt_seed: Seed = None
     psbt_parser: PSBTParser = None
 
     unverified_address = None
 
     multisig_wallet_descriptor: Descriptor = None
+    seedmax_wallets: list = None                    # Seed Max (0042): multisig wallets in memory (views/seedmax_wallets.py)
 
     image_entropy_preview_frames: list[Image] = None
     image_entropy_final_image: Image = None
 
     address_explorer_data: dict = None
+    seedmax_multisig: dict = None                   # Seed Max (0040): the multisig coordinator's wallet in progress
 
     sign_message_data: dict = None
     # TODO: end refactor section
+
+    @property
+    def psbt(self) -> PSBT:
+        return self._psbt
+
+    @psbt.setter
+    def psbt(self, psbt: PSBT):
+        """
+        Seed Max (0042): a PSBT whose inputs ALL belong to one multisig wallet in memory
+        loads that wallet for SeedSigner's change check.
+        0043 (cross review): a NEW transaction never inherits a descriptor (or an address
+        to verify) left loaded by an earlier flow, e.g. a wallet's Verify address. Only
+        the same transaction set again (the trimmed PSBT after signing) keeps it.
+        """
+        from seedsigner.hardware import hw_profile
+        previous = self._psbt
+        self._psbt = psbt
+        if psbt is not None and hw_profile.is_max_profile():
+            try:
+                same_tx = previous is not None and previous.tx.txid() == psbt.tx.txid()
+            except Exception as e:
+                logger.exception(e)
+                same_tx = False
+            if not same_tx:
+                self.multisig_wallet_descriptor = None
+                self.unverified_address = None
+        if psbt is not None and self.multisig_wallet_descriptor is None:
+            if hw_profile.is_max_profile():
+                try:
+                    from seedsigner.views.seedmax_wallets import wallet_for_psbt
+                    descriptor = wallet_for_psbt(self, psbt)
+                    if descriptor is not None:
+                        self.multisig_wallet_descriptor = descriptor
+                except Exception as e:
+                    logger.exception(e)
+
+    def seedmax_remember_wallet(self, descriptor: Descriptor, next_destination: "Destination" = None):
+        """
+        Seed Max (0042): keep an accepted multisig descriptor among the wallets in memory.
+        0045: if it is new and two of its keys share one BIP-85 backup, it is not kept
+        here: the warning returned (to show before `next_destination`) lets the user keep
+        it or not, and the flow goes on either way. Else None.
+        """
+        from seedsigner.hardware import hw_profile
+        if not hw_profile.is_max_profile():
+            return None
+        from seedsigner.views.seedmax_wallets import remember, same_backup_notice
+        if next_destination is not None:
+            try:
+                notice = same_backup_notice(self, descriptor, next_destination)
+            except Exception as e:
+                # the check failed: don't keep the wallet silently (third review)
+                logger.exception(e)
+                return None
+            if notice is not None:
+                return notice           # the warning decides whether the wallet is kept
+        try:
+            remember(self, descriptor)
+        except Exception as e:
+            logger.exception(e)
+        return None
 
     # Destination placeholder for when we need to jump out to a side flow but intend to
     # return navigation to the main flow (e.g. PSBT flow, load multisig descriptor,
@@ -348,13 +411,23 @@ class Controller(Singleton):
                     self.psbt_parser = None
                     self.psbt_seed = None
                     self.seedmax_word_jump = None    # Seed Max (0034): no word jump survives Home
+                    self.seedmax_multisig = None     # Seed Max (0040): no multisig wallet in progress survives Home
                 
                 logger.info(f"\nback_stack: {self.back_stack}")
 
                 try:
                     # Instantiate the View class and run it
                     logger.info(f"Executing {next_destination}")
+                    ran_view_cls = next_destination.View_cls
                     next_destination = next_destination.run()
+                    if ran_view_cls is not None and ran_view_cls.__name__ == "MultisigWalletDescriptorView" \
+                            and self.multisig_wallet_descriptor is not None:
+                        # Seed Max (0042): the user accepted the descriptor (anything but Back,
+                        # which unloads it): it becomes a wallet in memory
+                        notice = self.seedmax_remember_wallet(self.multisig_wallet_descriptor, next_destination)
+                        if notice is not None:
+                            # Seed Max (0045): two keys of one BIP-85 backup: warn, then go on
+                            next_destination = notice
 
                 except StopFlowBasedTest:
                     # This is a special exception that is only raised by the test suite

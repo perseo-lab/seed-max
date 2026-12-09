@@ -92,7 +92,8 @@ class SeedMaxSplashScreen(BaseScreen):
     A chip sets the display language for this session only, in memory: unlike
     Settings > Language the chip itself never saves, even with Persistent Settings on
     (with it on, a later change in Settings saves everything, the language included). Only the
-    languages whose catalogs are in the image get a chip; with none, no chips at all.
+    languages of seedmax.LANGUAGE_CHIPS whose catalogs are in the image get a chip; with
+    none, no chips at all.
     """
     wait_for_start: bool = True
     SHOW_SECONDS = 2

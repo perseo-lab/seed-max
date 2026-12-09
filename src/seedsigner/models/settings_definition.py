@@ -890,7 +890,7 @@ class SettingsDefinition:
 
 
 # ---------------------------------------------------------------------------------------
-# Seed Max (0036, 12 Nov 2026): settings fixed on the Max. They are not in any menu
+# Seed Max (0036): settings fixed on the Max. They are not in any menu
 # (hidden), and nothing can move them off the value below: Settings.set_value() and a
 # SettingsQR leave them where they are (see Settings.set_value and tests/seedmax_identity.py).
 # Values: SeedSigner's defaults, except the microSD notice (off: the card stays in the
@@ -916,11 +916,13 @@ def _seedmax_locked_settings() -> dict:
     locked[C.SETTING__MICROSD_TOAST_TIMER] = C.MICROSD_TOAST_TIMER_DISABLED
     locked[C.SETTING__MESSAGE_SIGNING] = C.OPTION__DISABLED
     locked[C.SETTING__PARTNER_LOGOS] = C.OPTION__DISABLED
-    # 0037 (13 Nov 2026): "Enter Electrum seed" always in Load a seed, no setting for it
-    locked[C.SETTING__ELECTRUM_SEEDS] = C.OPTION__ENABLED
+    # 0049: no Electrum seeds on the Max. SeedSigner's own switch, off: "Enter Electrum
+    # seed" is in none of its menus (Load a seed, the seed choice of a PSBT, Verify
+    # address, Address explorer)
+    locked[C.SETTING__ELECTRUM_SEEDS] = C.OPTION__DISABLED
     # 0037: BIP-85 child seeds from Tools (views/seedmax_tools.py) and in the seed options
     locked[C.SETTING__BIP85_CHILD_SEEDS] = C.OPTION__ENABLED
-    # 0038 (13 Nov 2026): the choices are offered where they're used (Export Xpub asks
+    # 0038: the choices are offered where they're used (Export Xpub asks
     # single sig or multisig, and the script type: Native Segwit, Nested Segwit, Legacy,
     # Taproot, Custom Derivation; the SeedQR backup asks standard or compact)
     locked[C.SETTING__SIG_TYPES] = [value for value, _name in C.ALL_SIG_TYPES]

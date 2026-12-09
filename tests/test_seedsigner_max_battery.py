@@ -471,7 +471,7 @@ def test_tuning_settings():
 
 
 def test_final_camera_and_display_values():
-    """ Values measured on the device (1 Nov 2026) """
+    """ Values measured on the device """
     from seedsigner.models.settings_definition import SettingsConstants, SettingsDefinition
     assert hw_profile.CAMERA_RESOLUTION == 320
     assert hw_profile.ILI9486_SPI_SPEED_HZ == 24_000_000
@@ -530,7 +530,7 @@ def test_battery_screen_lines():
 
 def test_shunt_from_the_device_readings():
     """
-    The Battery screen on the device (1 Nov 2026), raw shunt registers: on battery FE3F,
+    The Battery screen on the device, raw shunt registers: on battery FE3F,
     charging 0144 and 01B9. With the 0.01 ohm shunt (Waveshare's own calibration) they
     are -449 mA (Pi + display), +324 and +441 mA (charger): plausible. With 0.1 ohm they
     were ten times too small and the cell never looked like it fed the Pi.

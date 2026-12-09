@@ -28,7 +28,7 @@ Design choices that matter for a signing device:
   and without the last TAP_DROP_LAST (lift-off: the least reliable of all). A tap too
   short to have a steady part is hit-tested where it landed, as before. Measuring taps
   the way the calibration measures its crosses keeps the two in step: on the real panel
-  the landing samples read a stylus tap several pixels off (6 Nov 2026).
+  the landing samples read a stylus tap several pixels off.
 - Vertical drags are reported as SWIPE steps, one per SWIPE_STEP_PX, which scrolling
   lists translate into one row each.
 """

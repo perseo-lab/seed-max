@@ -1680,11 +1680,25 @@ class SeedAddressVerificationScreen(ButtonListScreen):
 
         super().__post_init__()
 
-        address_display = FormattedAddress(
-            address=self.address,
-            max_lines=1,
-            screen_y=self.top_nav.height
-        )
+        from seedsigner.hardware import hw_profile
+        if hw_profile.is_max_profile():
+            # Seed Max (0041): the whole address in groups of 4; below it the script type
+            # line and "Checking address N" still fit above the buttons
+            from seedsigner.gui.components import seedmax_fit_address
+            below = GUIConstants.LABEL_FONT_SIZE + GUIConstants.get_body_font_size() + 4*GUIConstants.COMPONENT_PADDING
+            address_display = seedmax_fit_address(
+                screen_x=GUIConstants.EDGE_PADDING,
+                width=self.canvas_width - 2*GUIConstants.EDGE_PADDING,
+                screen_y=self.top_nav.height + int(GUIConstants.COMPONENT_PADDING/2),
+                max_height=self.buttons[0].screen_y - self.top_nav.height - below,
+                address=self.address,
+            )
+        else:
+            address_display = FormattedAddress(
+                address=self.address,
+                max_lines=1,
+                screen_y=self.top_nav.height
+            )
         self.components.append(address_display)
 
         text = f"{self.sig_type} - {self.script_type}"
@@ -1921,9 +1935,22 @@ class SeedSignMessageConfirmAddressScreen(ButtonListScreen):
         )
         self.components.append(derivation_path_display)
 
-        address_display = FormattedAddress(
-            address=self.address,
-            max_lines=3,
-            screen_y=derivation_path_display.screen_y + derivation_path_display.height + 2*GUIConstants.COMPONENT_PADDING,
-        )
+        from seedsigner.hardware import hw_profile
+        if hw_profile.is_max_profile():
+            # Seed Max (0041): the whole address in groups of 4
+            from seedsigner.gui.components import seedmax_fit_address
+            address_y = derivation_path_display.screen_y + derivation_path_display.height + 2*GUIConstants.COMPONENT_PADDING
+            address_display = seedmax_fit_address(
+                screen_x=GUIConstants.EDGE_PADDING,
+                width=self.canvas_width - 2*GUIConstants.EDGE_PADDING,
+                screen_y=address_y,
+                max_height=self.buttons[0].screen_y - GUIConstants.COMPONENT_PADDING - address_y,
+                address=self.address,
+            )
+        else:
+            address_display = FormattedAddress(
+                address=self.address,
+                max_lines=3,
+                screen_y=derivation_path_display.screen_y + derivation_path_display.height + 2*GUIConstants.COMPONENT_PADDING,
+            )
         self.components.append(address_display)

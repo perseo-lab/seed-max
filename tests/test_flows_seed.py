@@ -12,6 +12,12 @@ from seedsigner.models.seed import ElectrumSeed, Seed
 from seedsigner.views.view import MainMenuView, OptionDisabledView, View, NetworkMismatchErrorView
 from seedsigner.views import seed_views, scan_views, settings_views
 
+# Seed Max (0042): on the Max, Home > Seeds opens the Max's own list (seeds, then the
+# multisig wallets in memory); with nothing in memory it redirects to Load a seed as well
+from seedsigner.hardware import hw_profile as _hw_seeds
+from seedsigner.views.seedmax_wallets import SeedMaxSeedsMenuView as _MaxSeeds
+SEEDS_MENU = _MaxSeeds if _hw_seeds.is_max_profile() else seed_views.SeedsMenuView
+
 
 def load_seed_into_decoder(view: scan_views.ScanView):
     view.decoder.add_data("0000" * 11 + "0003")
@@ -63,7 +69,7 @@ class TestSeedFlows(FlowTest):
         def test_with_mnemonic(mnemonic):
             sequence = [
                 FlowStep(MainMenuView, button_data_selection=MainMenuView.SEEDS),
-                FlowStep(seed_views.SeedsMenuView, is_redirect=True),  # When no seeds are loaded it auto-redirects to LoadSeedView
+                FlowStep(SEEDS_MENU, is_redirect=True),  # When no seeds are loaded it auto-redirects to LoadSeedView
                 FlowStep(seed_views.LoadSeedView, button_data_selection=seed_views.LoadSeedView.TYPE_12WORD if len(mnemonic) == 12 else seed_views.LoadSeedView.TYPE_24WORD),
             ]
 
@@ -95,7 +101,7 @@ class TestSeedFlows(FlowTest):
         mnemonic = "blush twice taste dawn feed second opinion lazy thumb play neglect impact".split()
         sequence = [
             FlowStep(MainMenuView, button_data_selection=MainMenuView.SEEDS),
-            FlowStep(seed_views.SeedsMenuView, is_redirect=True),  # When no seeds are loaded it auto-redirects to LoadSeedView
+            FlowStep(SEEDS_MENU, is_redirect=True),  # When no seeds are loaded it auto-redirects to LoadSeedView
             FlowStep(seed_views.LoadSeedView, button_data_selection=seed_views.LoadSeedView.TYPE_12WORD if len(mnemonic) == 12 else seed_views.LoadSeedView.TYPE_24WORD),
         ]
         for word in mnemonic[:-1]:
@@ -119,6 +125,8 @@ class TestSeedFlows(FlowTest):
         self.run_sequence(sequence)
 
 
+    # Seed Max (0049): Electrum seeds are fixed off on the Max; SeedSigner's own flow is tested with the lock lifted
+    @pytest.mark.usefixtures("seedsigner_settings_unlocked")
     def test_electrum_mnemonic_entry_flow(self):
         """
             Manually entering an Electrum mnemonic should land at the Finalize Seed flow and end at
@@ -132,7 +140,7 @@ class TestSeedFlows(FlowTest):
 
             sequence = [
                 FlowStep(MainMenuView, button_data_selection=MainMenuView.SEEDS),
-                FlowStep(seed_views.SeedsMenuView, is_redirect=True),  # When no seeds are loaded it auto-redirects to LoadSeedView
+                FlowStep(SEEDS_MENU, is_redirect=True),  # When no seeds are loaded it auto-redirects to LoadSeedView
                 FlowStep(seed_views.LoadSeedView, button_data_selection=seed_views.LoadSeedView.TYPE_ELECTRUM),
                 FlowStep(seed_views.SeedElectrumMnemonicStartView),  # Warning screen; no relevant button data selection.
             ]
@@ -416,7 +424,7 @@ class TestSeedFlows(FlowTest):
                 FlowStep(seed_views.SeedOptionsView, button_data_selection=seed_views.SeedOptionsView.DISCARD),
                 FlowStep(seed_views.SeedDiscardView, button_data_selection=seed_views.SeedDiscardView.DISCARD),
                 FlowStep(MainMenuView, button_data_selection=MainMenuView.SEEDS),
-                FlowStep(seed_views.SeedsMenuView, is_redirect=True),  # When no seeds are loaded it auto-redirects to LoadSeedView
+                FlowStep(SEEDS_MENU, is_redirect=True),  # When no seeds are loaded it auto-redirects to LoadSeedView
                 FlowStep(seed_views.LoadSeedView),
             ]
         )
@@ -445,7 +453,7 @@ class TestSeedFlows(FlowTest):
 
         self.run_sequence([
             FlowStep(MainMenuView, button_data_selection=MainMenuView.SEEDS),
-            FlowStep(seed_views.SeedsMenuView, screen_return_value=0),
+            FlowStep(SEEDS_MENU, screen_return_value=0),
             FlowStep(seed_views.SeedOptionsView, button_data_selection=seed_views.SeedOptionsView.BACKUP),
             FlowStep(seed_views.SeedBackupView, button_data_selection=seed_views.SeedBackupView.EXPORT_SEEDQR),
             FlowStep(seed_views.SeedTranscribeSeedQRFormatView, button_data_selection=seed_views.SeedTranscribeSeedQRFormatView.STANDARD_12),
@@ -516,7 +524,7 @@ class TestSeedEntryBackFlows(FlowTest):
         for seed_type in [seed_views.LoadSeedView.TYPE_12WORD, seed_views.LoadSeedView.TYPE_24WORD]:
             self.run_sequence([
                 FlowStep(MainMenuView, button_data_selection=MainMenuView.SEEDS),
-                FlowStep(seed_views.SeedsMenuView, is_redirect=True),  # No seeds loaded; auto-redirects to LoadSeedView
+                FlowStep(SEEDS_MENU, is_redirect=True),  # No seeds loaded; auto-redirects to LoadSeedView
                 FlowStep(seed_views.LoadSeedView, button_data_selection=seed_type),
                 FlowStep(seed_views.SeedMnemonicEntryView, screen_return_value=RET_CODE__BACK_BUTTON),
                 FlowStep(seed_views.LoadSeedView),  # Should land here, NOT MainMenuView
@@ -531,7 +539,7 @@ class TestSeedEntryBackFlows(FlowTest):
         """
         self.run_sequence([
             FlowStep(MainMenuView, button_data_selection=MainMenuView.SEEDS),
-            FlowStep(seed_views.SeedsMenuView, is_redirect=True),
+            FlowStep(SEEDS_MENU, is_redirect=True),
             FlowStep(seed_views.LoadSeedView, button_data_selection=seed_views.LoadSeedView.TYPE_12WORD),
             FlowStep(seed_views.SeedMnemonicEntryView, screen_return_value="abandon"),  # word #1
             FlowStep(seed_views.SeedMnemonicEntryView, screen_return_value=RET_CODE__BACK_BUTTON),  # BACK from word #2

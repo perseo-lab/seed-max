@@ -1096,8 +1096,8 @@ class FormattedAddress(BaseComponent):
 @dataclass
 class SeedMaxGroupedAddress(BaseComponent):
     """
-    Seed Max (0033): the WHOLE address in groups of 4 characters, never truncated (decision
-    of 12 Nov 2026). The first two and the last two groups in the accent colour, the rest in
+    Seed Max (0033): the WHOLE address in groups of 4 characters, never truncated.
+    The first two and the last two groups in the accent colour, the rest in
     white, fixed-width font, at most GROUPS_PER_LINE groups per line, lines centred.
 
         bc1q fe4x xxxx xxxx xxxx xxxx
@@ -1111,6 +1111,8 @@ class SeedMaxGroupedAddress(BaseComponent):
     screen_y: int = 0
     address: str = None
     font_size: int = 24
+    groups_per_line: int = 0        # 0041: 0 = GROUPS_PER_LINE
+    line_spacing: int = 10          # 0041: pixels between lines
     GROUP = 4
     GROUPS_PER_LINE = 6
     HIGHLIGHT = 2                   # groups lit at each end
@@ -1122,11 +1124,11 @@ class SeedMaxGroupedAddress(BaseComponent):
         self.font = Fonts.get_font(GUIConstants.FIXED_WIDTH_EMPHASIS_FONT_NAME, self.font_size)
         left, top, right, bottom = self.font.getbbox("Q")
         self.char_width = right - left
-        self.line_height = (bottom - top) + 10
+        self.line_height = (bottom - top) + self.line_spacing
         groups = [self.address[i:i + self.GROUP] for i in range(0, len(self.address), self.GROUP)]
         self.groups = groups
-        per_line = self.GROUPS_PER_LINE
-        if len(groups) > 3 * per_line:
+        per_line = self.groups_per_line or self.GROUPS_PER_LINE
+        if not self.groups_per_line and len(groups) > 3 * per_line:
             # longer than any address from a seed (P2WSH/P2TR: 62-64): smaller, 8 per line,
             # so it still takes at most 3 lines and stays above the texts and the button
             per_line = 8
@@ -1155,6 +1157,25 @@ class SeedMaxGroupedAddress(BaseComponent):
     def render(self):
         for (x, y), text, color in self.text_params:
             self.image_draw.text((x, y + self.screen_y), text=text, fill=color, font=self.font)
+
+
+
+def seedmax_fit_address(address: str, screen_y: int, max_height: int, **kwargs) -> "SeedMaxGroupedAddress":
+    """
+    Seed Max (0041): every address on the Max is shown WHOLE, in groups of
+    4, never "bc1qt2q...6pelmct" (that comes from SeedSigner's 240x240 screen). The largest
+    layout that fits in max_height pixels: 24 px with 6 groups per line, then smaller
+    fonts with more groups per line (always at least 18 px, as the 0033 long addresses).
+    If nothing fits, the smallest layout: the address is still whole.
+    """
+    layouts = ((24, 6, 10), (22, 7, 8), (20, 8, 8), (20, 8, 4), (18, 9, 4))
+    component = None
+    for font_size, per_line, spacing in layouts:
+        component = SeedMaxGroupedAddress(address=address, screen_y=screen_y, font_size=font_size,
+                                          groups_per_line=per_line, line_spacing=spacing, **kwargs)
+        if component.height <= max_height:
+            return component
+    return component
 
 
 

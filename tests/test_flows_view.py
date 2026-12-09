@@ -17,6 +17,15 @@ from seedsigner.views.view import CameraConnectionErrorView, MainMenuView, NotYe
 from seedsigner.hardware import hw_profile as _hw
 from seedsigner.views.seedmax_tools import SeedMaxToolsMenuView as _MaxTools
 TOOLS_MENU = _MaxTools if _hw.is_max_profile() else ToolsMenuView
+# Seed Max (0049): the Max's Tools has no "Calc 12th/24th word" (it is in Load a seed);
+# the arbitrary View that raises is Tools > Seed builder there
+if _hw.is_max_profile():
+    from seedsigner.views.seedmax_builder import SeedMaxBuilderMenuView as _Builder
+    TOOLS_TO_A_VIEW_THAT_RAISES = [FlowStep(TOOLS_MENU, button_data_selection=TOOLS_MENU.BUILDER),
+                                   FlowStep(_Builder, screen_return_value=Exception("Test exception"))]
+else:
+    TOOLS_TO_A_VIEW_THAT_RAISES = [FlowStep(TOOLS_MENU, button_data_selection=TOOLS_MENU.KEYBOARD),
+                                   FlowStep(ToolsCalcFinalWordNumWordsView, screen_return_value=Exception("Test exception"))]
 
 class TestViewFlows(FlowTest):
 
@@ -66,8 +75,7 @@ class TestViewFlows(FlowTest):
         """
         self.run_sequence([
             FlowStep(MainMenuView, button_data_selection=MainMenuView.TOOLS),
-            FlowStep(TOOLS_MENU, button_data_selection=TOOLS_MENU.KEYBOARD),
-            FlowStep(ToolsCalcFinalWordNumWordsView, screen_return_value=Exception("Test exception")),  # <-- force an exception
+            *TOOLS_TO_A_VIEW_THAT_RAISES,  # <-- force an exception
             FlowStep(UnhandledExceptionView),
             FlowStep(MainMenuView),
         ])

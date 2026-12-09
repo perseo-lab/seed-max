@@ -18,10 +18,10 @@ from PIL import Image, ImageDraw
 # Seed Max version shown on the splash, and the SeedSigner release whose signing code it
 # carries unchanged. tests/test_seedmax_identity.py checks BASE_VERSION against Controller.VERSION
 # and the signing files against that release, so the guarantee line can't go stale.
-SEEDMAX_VERSION = "5.9"
+SEEDMAX_VERSION = "5.15"
 BASE_VERSION = "0.8.7"
 
-# Palette (same family as the Anti-Klepto Check SD, 12 Nov 2026)
+# Palette (same family as the Anti-Klepto Check SD)
 NAVY0 = (6, 8, 30)
 NAVY1 = (10, 14, 48)
 NAVY2 = (36, 52, 160)
@@ -105,10 +105,11 @@ def wordmark(height: int) -> Image.Image:
 
 
 # ---------------------------------------------------------------------------------------
-# Splash texts (English, plus the languages that have a chip). Never translated: "SEED
-# MAX", "SeedSigner" and the version numbers.
+# Splash texts, for the languages of the chips. Never translated: "SEED MAX",
+# "SeedSigner" and the version numbers. These screens are drawn before, or apart from,
+# gettext: their few texts are here; everything else is in gui/seedmax_strings.py (0050).
 # ---------------------------------------------------------------------------------------
-LANGUAGE_CHIPS = ("en", "it", "fr", "es", "de")
+LANGUAGE_CHIPS = ("en", "it")        # 0050: the languages the Max is fully translated into
 
 STRINGS = {
     "en": dict(device="SIGNING DEVICE", chips=("PSBT SIGNING", "SEEDQR", "MULTISIG"),
@@ -119,23 +120,11 @@ STRINGS = {
                g1="Firma esattamente come SeedSigner {base}",
                g2="codice di firma intatto · cambiano: interfaccia, touch, camera, batteria",
                start="AVVIA", foot="build riproducibile · verificala tu · SD di firma v{version}"),
-    "fr": dict(device="APPAREIL DE SIGNATURE", chips=("SIGNATURE PSBT", "SEEDQR", "MULTISIG"),
-               g1="Signe exactement comme SeedSigner {base}",
-               g2="code de signature intact · changent : interface, tactile, caméra, batterie",
-               start="DÉMARRER", foot="build reproductible · vérifiez vous-même · SD de signature v{version}"),
-    "es": dict(device="DISPOSITIVO DE FIRMA", chips=("FIRMA PSBT", "SEEDQR", "MULTISIG"),
-               g1="Firma exactamente como SeedSigner {base}",
-               g2="código de firma intacto · cambian: interfaz, táctil, cámara, batería",
-               start="INICIAR", foot="build reproducible · verifícalo tú · SD de firma v{version}"),
-    "de": dict(device="SIGNIERGERÄT", chips=("PSBT SIGNIEREN", "SEEDQR", "MULTISIG"),
-               g1="Signiert genau wie SeedSigner {base}",
-               g2="Signiercode unverändert · geändert: Oberfläche, Touch, Kamera, Akku",
-               start="START", foot="reproduzierbarer Build · selbst prüfen · Signier-SD v{version}"),
 }
 
 
 # ---------------------------------------------------------------------------------------
-# Donations (0032, 12 Nov 2026): Lightning, a BOLT12 offer. It has
+# Donations (0032): Lightning, a BOLT12 offer. It has
 # no amount (the donor chooses), no description and no node id: one blinded path whose
 # introduction node is ACINQ's (Phoenix). Reusable forever, nothing on-chain reused.
 # Payable by BOLT12 wallets (Phoenix, Zeus, Core Lightning...), not by Sparrow (on-chain).
@@ -148,7 +137,7 @@ DONATION_BOLT12 = (
     "um7w780vh36qqsnus40074hc0y64ksea2xvfwsgq"
 )
 
-# 0035 (12 Nov 2026): also on-chain, to a Silent Payments address (BIP-352). One
+# 0035: also on-chain, to a Silent Payments address (BIP-352). One
 # static address, yet every payment lands on a fresh taproot output only the owner can
 # find: nothing is reused on-chain and the address reveals no balance. Version 0, 116
 # characters: scan key (02...) and spend key (03...). Payable by wallets that SEND to sp1
@@ -165,15 +154,6 @@ DONATE_STRINGS = {
     "it": dict(free="Seed Max è gratuito e open source.", how="Sostienilo con:",
                ln="Lightning (BOLT12)", sp="On-chain · Silent Payments",
                wallets="LN: Phoenix, Zeus · on-chain: Sparrow 2.3+, Cake, BlueWallet"),
-    "fr": dict(free="Seed Max est libre et open source.", how="Soutenez-le avec :",
-               ln="Lightning (BOLT12)", sp="On-chain · Silent Payments",
-               wallets="LN : Phoenix, Zeus · on-chain : Sparrow 2.3+, Cake, BlueWallet"),
-    "es": dict(free="Seed Max es libre y de código abierto.", how="Apóyalo con:",
-               ln="Lightning (BOLT12)", sp="On-chain · Silent Payments",
-               wallets="LN: Phoenix, Zeus · on-chain: Sparrow 2.3+, Cake, BlueWallet"),
-    "de": dict(free="Seed Max ist frei und Open Source.", how="Unterstütze es mit:",
-               ln="Lightning (BOLT12)", sp="On-chain · Silent Payments",
-               wallets="LN: Phoenix, Zeus · On-chain: Sparrow 2.3+, Cake, BlueWallet"),
 }
 
 DONATIONS = {"ln": DONATION_BOLT12, "sp": DONATION_SILENT_PAYMENT}
@@ -189,18 +169,6 @@ WORD_STRINGS = {
                review="Riepilogo parole", show="Mostra parole", hidden="Parole nascoste: tocca Mostra per confrontarle col backup",
                ok="Checksum OK · confronta parola per parola col backup", confirm="Conferma",
                bad="Checksum errato: tocca la parola sbagliata per riscriverla", wrong="Errato"),
-    "fr": dict(title="Mot {n} sur {m}", matches="{n} mots", back="Retour", delete="Effacer",
-               review="Revue des mots", show="Afficher", hidden="Mots masqués : touchez Afficher pour comparer à la sauvegarde",
-               ok="Checksum OK · comparez mot par mot avec la sauvegarde", confirm="Confirmer",
-               bad="Checksum faux : touchez le mot erroné pour le réécrire", wrong="Erroné"),
-    "es": dict(title="Palabra {n} de {m}", matches="{n} palabras", back="Atrás", delete="Borrar",
-               review="Revisar palabras", show="Mostrar", hidden="Palabras ocultas: toca Mostrar para compararlas con el respaldo",
-               ok="Checksum OK · compara palabra por palabra con el respaldo", confirm="Confirmar",
-               bad="Checksum erróneo: toca la palabra errónea para reescribirla", wrong="Erróneo"),
-    "de": dict(title="Wort {n} von {m}", matches="{n} Wörter", back="Zurück", delete="Löschen",
-               review="Wörter prüfen", show="Zeigen", hidden="Wörter verborgen: Zeigen tippen, um mit dem Backup zu vergleichen",
-               ok="Prüfsumme OK · Wort für Wort mit dem Backup vergleichen", confirm="Bestätigen",
-               bad="Falsche Prüfsumme: falsches Wort antippen und neu schreiben", wrong="Falsch"),
 }
 
 
@@ -225,7 +193,7 @@ def screensaver_logo(height: int = 44) -> Image.Image:
 
 class ScreensaverScene:
     """
-    Seed Max (0039, 13 Nov 2026): the screensaver as a little neon-grid scene. Night sky
+    Seed Max (0039): the screensaver as a little neon-grid scene. Night sky
     with stars (a few blinking), the grid floor running towards you under a glowing
     horizon, the two light trails of the splash; "SEED MAX" in neon with "SIGNING DEVICE"
     under it, bouncing around the sky.
@@ -335,7 +303,7 @@ HORIZON = 184
 CHIP_W, CHIP_H, CHIP_GAP, CHIP_TOP = 42, 24, 8, 6     # 0033: centred, more space between
 CHIP_TOUCH_BOTTOM = 35                     # the tap zone reaches below the drawn chip
 START = (160, 245, 320, 279)               # widened for long words, see start_rect()
-# 0033: bigger texts, too small on the 3.5" panel. The guarantee box
+# 0033: bigger texts (they were too small on the 3.5" panel). The guarantee box
 # spans the screen and its second line is split in two at " · ".
 GUARANTEE = (14, 164, 466, 236)
 G1_SIZE, G2_SIZE = 17, 14

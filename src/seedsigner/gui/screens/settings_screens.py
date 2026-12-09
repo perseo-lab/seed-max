@@ -807,20 +807,27 @@ class BatteryInfoScreen(BaseTopNavScreen):
         latest = getattr(monitor, "latest", None)
         shown = monitor.current
         if gauge is None or gauge.address is None:
-            return ["INA219: not found (yet)"]
-        out = [f"INA219 at 0x{gauge.address:02X}"]
+            return [_("INA219: not found (yet)")]
+        out = [_("INA219 at 0x{address}").format(address=f"{gauge.address:02X}")]
         if latest is None:
-            return out + ["no reading yet"]
+            return out + [_("no reading yet")]
+        # 0050: whole lines are translated; a translation keeps the label 10 characters wide,
+        # so that the values stay in one column (fixed-width font)
+        if not latest.on_external_power:
+            cable = _("cable     no")
+        elif latest.charging:
+            cable = _("cable     yes (charging)")
+        else:
+            cable = _("cable     yes (charged)")
         out += [
-            f"voltage   {latest.voltage:.3f} V",
-            f"current   {latest.current_ma:+.1f} mA",
-            f"cable     {'yes' if latest.on_external_power else 'no'}"
-            + (f" ({'charging' if latest.charging else 'charged'})" if latest.on_external_power else ""),
-            f"estimate  {latest.percent}%",
+            _("voltage   {value} V").format(value=f"{latest.voltage:.3f}"),
+            _("current   {value} mA").format(value=f"{latest.current_ma:+.1f}"),
+            cable,
+            _("estimate  {value}%").format(value=latest.percent),
         ]
         if shown is not None:
             percent = monitor.shown_percent()
-            out.append(f"shown     {'--' if percent is None else f'{percent}%'}")
+            out.append(_("shown     {value}").format(value="--" if percent is None else f"{percent}%"))
         if gauge.last_raw:
             bus_raw, shunt_raw = gauge.last_raw
             out.append(f"raw  bus {bus_raw:04X}  shunt {shunt_raw:04X}")

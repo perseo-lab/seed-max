@@ -1194,15 +1194,19 @@ class QRDisplayScreen(BaseScreen):
         BatteryMonitor.pause_warnings); a warning that comes due meanwhile is shown once
         the screen closes. A signed PSBT stays on screen until "Done".
         """
-        if not getattr(self, "touch_controls", False):
-            return super().display()
-        from seedsigner.hardware.power import BatteryMonitor
-        monitor = BatteryMonitor.get_instance()
-        monitor.pause_warnings(True)
-        try:
-            return super().display()
-        finally:
-            monitor.pause_warnings(False)
+        # Seed Max (0046): a QR code always goes out at full brightness, whatever the
+        # session's Settings > Brightness (it keeps its own brightness control)
+        from seedsigner.hardware.displays import seedmax_brightness
+        with seedmax_brightness.full_brightness():
+            if not getattr(self, "touch_controls", False):
+                return super().display()
+            from seedsigner.hardware.power import BatteryMonitor
+            monitor = BatteryMonitor.get_instance()
+            monitor.pause_warnings(True)
+            try:
+                return super().display()
+            finally:
+                monitor.pause_warnings(False)
 
 
     # -----------------------------------------------------------------------------------

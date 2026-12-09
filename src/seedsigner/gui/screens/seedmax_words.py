@@ -48,6 +48,10 @@ CONTROLS = (260, 312)
 GRID_TOP = 52
 STATUS_Y = 245
 BUTTON = (PAD, 262, W - PAD, 312)
+# 0045: the BIP-85 child's two buttons, 27 px apart: with the 3 px tap margin of each,
+# 20 px in between have no effect
+CHILD_LOAD_BUTTON = (PAD, 262, W // 2 - 13, 312)
+CHILD_DONE_BUTTON = (W // 2 + 14, 262, W - PAD, 312)
 
 OFF_FILL, OFF_TEXT = "#0A0E2A", "#34406E"
 PANEL = "#060A26"
@@ -366,12 +370,18 @@ class SeedMaxChildWordsScreen(BaseTopNavScreen):
     """
     Seed Max (0038): the words of a BIP-85 child seed, all at once, numbered in columns as
     on the backup sheet (12 words 3 x 4, 24 words 4 x 6), like the review of the typed words.
-    Title "Child #N", the parent's fingerprint above the button. Only "Done" or Back.
+    Title "Child #N", the parent's fingerprint above the button. "Done" (0) or Back.
+
+    0045: with `load_label`, the bottom row has two buttons: that one on the left
+    (returns LOAD) and "Done" on the right, with 20 px of no effect in between.
     """
     words: list = None
     parent_fingerprint: str = ""
     button_label: str = "Done"
+    load_label: str = None
     lang: str = "en"
+
+    LOAD = 1
 
     def __post_init__(self):
         super().__post_init__()
@@ -396,17 +406,28 @@ class SeedMaxChildWordsScreen(BaseTopNavScreen):
             d.text((rect[0] + 36, cy), word, fill=GUIConstants.BODY_FONT_COLOR, font=f_word, anchor="lm")
         d.text((W / 2, STATUS_Y), f"BIP-85 · {count} · {self.parent_fingerprint}", fill=GUIConstants.LABEL_FONT_COLOR,
                font=self.font(15, bold=False, mono=True), anchor="mm")
-        d.rounded_rectangle(BUTTON, radius=6, fill=GUIConstants.ACCENT_COLOR)
-        d.text(((BUTTON[0] + BUTTON[2]) / 2, (BUTTON[1] + BUTTON[3]) / 2), self.button_label,
+        done = self.done_rect()
+        if self.load_label:
+            load = CHILD_LOAD_BUTTON
+            d.rounded_rectangle(load, radius=6, fill=PANEL, outline=GUIConstants.ACCENT_COLOR, width=2)
+            d.text(((load[0] + load[2]) / 2, (load[1] + load[3]) / 2), self.load_label,
+                   fill=GUIConstants.ACCENT_COLOR, font=self.font(18), anchor="mm")
+        d.rounded_rectangle(done, radius=6, fill=GUIConstants.ACCENT_COLOR)
+        d.text(((done[0] + done[2]) / 2, (done[1] + done[3]) / 2), self.button_label,
                fill=GUIConstants.BACKGROUND_COLOR, font=self.font(20), anchor="mm")
+
+    def done_rect(self) -> tuple:
+        return CHILD_DONE_BUTTON if self.load_label else BUTTON
 
     def handle_touch(self, event: TouchEvent):
         if not event.is_tap:
             return None
         if self.is_back_touch(event.x, event.y):
             self.pending = "back"
-        elif inside(BUTTON, event.x, event.y, 3):
+        elif inside(self.done_rect(), event.x, event.y, 3):
             self.pending = "done"
+        elif self.load_label and inside(CHILD_LOAD_BUTTON, event.x, event.y, 3):
+            self.pending = "load"
         else:
             return None
         return HardwareButtonsConstants.KEY_PRESS
@@ -417,4 +438,6 @@ class SeedMaxChildWordsScreen(BaseTopNavScreen):
             action, self.pending = self.pending, None
             if code != HardwareButtonsConstants.KEY_PRESS or action is None:
                 continue
-            return RET_CODE__BACK_BUTTON if action == "back" else 0
+            if action == "back":
+                return RET_CODE__BACK_BUTTON
+            return self.LOAD if action == "load" else 0

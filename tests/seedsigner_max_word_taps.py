@@ -362,7 +362,7 @@ def test_list_edges_reach_four_pixels():
 
 def test_second_word_reachable_with_reading_offsets():
     """
-    The report of 6 Nov 2026: right under the highlighted word, the second word could
+    The report: right under the highlighted word, the second word could
     not be chosen, because taps read lower than the stylus fell in the dead band below
     it. Now any tap from 9 px above its drawn middle (halfway to the button) to 10 px below
     (halfway to the next word) chooses it.

@@ -618,15 +618,29 @@ class PSBTAddressDetailsScreen(ButtonListScreen):
             screen_y=int(GUIConstants.COMPONENT_PADDING/2),
         )
 
-        formatted_address = FormattedAddress(
-            image_draw=draw,
-            canvas=center_img,
-            width=self.canvas_width - 2*GUIConstants.EDGE_PADDING,
-            screen_x=GUIConstants.EDGE_PADDING,
-            screen_y=btc_amount.height + GUIConstants.COMPONENT_PADDING,
-            font_size=24,
-            address=self.address,
-        )
+        from seedsigner.hardware import hw_profile
+        if hw_profile.is_max_profile():
+            # Seed Max (0041): the whole address in groups of 4, as large as fits
+            from seedsigner.gui.components import seedmax_fit_address
+            formatted_address = seedmax_fit_address(
+                image_draw=draw,
+                canvas=center_img,
+                width=self.canvas_width - 2*GUIConstants.EDGE_PADDING,
+                screen_x=GUIConstants.EDGE_PADDING,
+                screen_y=btc_amount.height + GUIConstants.COMPONENT_PADDING,
+                max_height=center_img_height - btc_amount.height - 2*GUIConstants.COMPONENT_PADDING,
+                address=self.address,
+            )
+        else:
+            formatted_address = FormattedAddress(
+                image_draw=draw,
+                canvas=center_img,
+                width=self.canvas_width - 2*GUIConstants.EDGE_PADDING,
+                screen_x=GUIConstants.EDGE_PADDING,
+                screen_y=btc_amount.height + GUIConstants.COMPONENT_PADDING,
+                font_size=24,
+                address=self.address,
+            )
 
         # Render each to the temp img we passed in
         btc_amount.render()
@@ -697,11 +711,26 @@ class PSBTChangeDetailsScreen(ButtonListScreen):
             screen_y=screen_y,
         ))
 
-        self.components.append(FormattedAddress(
-            screen_y=self.components[-1].screen_y + self.components[-1].height,
-            address=self.address,
-            max_lines=1,
-        ))
+        from seedsigner.hardware import hw_profile
+        if hw_profile.is_max_profile():
+            # Seed Max (0041): the whole address in groups of 4, never "bc1qt2q...6pelmct";
+            # it leaves room for the "Address verified!" line when there is one
+            from seedsigner.gui.components import seedmax_fit_address
+            address_y = self.components[-1].screen_y + self.components[-1].height + int(GUIConstants.COMPONENT_PADDING/2)
+            verified_line = GUIConstants.get_body_font_size() + GUIConstants.COMPONENT_PADDING if self.is_change_addr_verified else 0
+            self.components.append(seedmax_fit_address(
+                screen_x=GUIConstants.EDGE_PADDING,
+                width=self.canvas_width - 2*GUIConstants.EDGE_PADDING,
+                screen_y=address_y,
+                max_height=self.buttons[0].screen_y - GUIConstants.COMPONENT_PADDING - verified_line - address_y,
+                address=self.address,
+            ))
+        else:
+            self.components.append(FormattedAddress(
+                screen_y=self.components[-1].screen_y + self.components[-1].height,
+                address=self.address,
+                max_lines=1,
+            ))
 
         if self.is_change_addr_verified:
             # How much empty space is left between the bottom of the addr and the first button?

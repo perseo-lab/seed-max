@@ -178,7 +178,13 @@ class Destination:
     def _run_view(self):
         if self.view.has_redirect:
             return self.view.get_redirect()
-        return self.view.run()
+        destination = self.view.run()
+        # Seed Max (0045): a Max screen hook run inside an unchanged SeedSigner View
+        # (View.run_screen) can send the flow elsewhere once that View is done
+        after = getattr(self.view, "seedmax_after_run", None)
+        if after is not None:
+            return after
+        return destination
 
 
     def run(self):
@@ -228,6 +234,11 @@ class MainMenuView(View):
             return Destination(ScanView)
         
         elif button_data[selected_menu_num] == self.SEEDS:
+            from seedsigner.hardware import hw_profile
+            if hw_profile.is_max_profile():
+                # Seed Max (0042): the seeds and the multisig wallets in memory
+                from seedsigner.views.seedmax_wallets import SeedMaxSeedsMenuView
+                return Destination(SeedMaxSeedsMenuView)
             from seedsigner.views.seed_views import SeedsMenuView
             return Destination(SeedsMenuView)
 
