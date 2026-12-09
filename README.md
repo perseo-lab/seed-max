@@ -6,7 +6,7 @@
 
 | Image | Branch | Latest | What it does |
 |---|---|---|---|
-| **Seed Max** | [`seed-max`](../../tree/seed-max) | v5.9 | SeedSigner 0.8.7 with a 3.5" resistive touch UI and a battery. Signs exactly like SeedSigner 0.8.7. |
+| **Seed Max** | [`seed-max`](../../tree/seed-max) | v5.15 | SeedSigner 0.8.7 with a 3.5" resistive touch UI and a battery. Signs exactly like SeedSigner 0.8.7. |
 | **Anti-Skippy Check** | **[perseo-lab/anti-skippy-check](https://github.com/perseo-lab/anti-skippy-check)** | [latest release](https://github.com/perseo-lab/anti-skippy-check/releases/latest) | A separate image that **never signs**. It verifies transactions signed by *another* device (Coldcard Q, SeedSigner, Trezor) against your seed. Formerly Anti-Klepto Check, now in its own repository, for Raspy Max and standard SeedSigner; the [`anti-klepto-check`](../../tree/anti-klepto-check) branch here stays at v7.8 for history. |
 
 ---
@@ -52,13 +52,13 @@ The v4 code paths (ST7796 4.0" panel, custom carrier PCB) are still in the tree 
 
 ```bash
 S=src/seedsigner
-git diff e0a80d4b v5.9 --stat -- src/main.py requirements.txt $S/helpers \
+git diff e0a80d4b v5.15 --stat -- src/main.py requirements.txt $S/helpers \
   $(git ls-tree -r --name-only e0a80d4b $S/models | grep -v -E 'settings(_definition)?\.py$') \
   $S/views/__init__.py $S/views/psbt_views.py $S/views/seed_views.py \
   $S/views/scan_views.py $S/views/tools_views.py
 ```
 
-The two settings files changed only to remove *Persistent Settings* and to fix some settings on the Max (see below): they store settings, they don't sign. In `psbt_screens.py` only colours, the hold-to-confirm on *Approve* and *Skip verification*, and the wording of the approve prompt ("Hold the button to approve this transaction") changed.
+The two settings files changed only to remove *Persistent Settings* and to fix some settings on the Max (see below): they store settings, they don't sign. In `psbt_screens.py` only the drawing changed: colours, the hold-to-confirm on *Approve* and *Skip verification*, the wording of the approve prompt ("Hold the button to approve this transaction"), and the *Will Send* and *Your Change* addresses, drawn whole in groups of four instead of shortened. The address drawn is the same `self.address` SeedSigner computes; only how it is drawn changed. A differential test signed 30,493 PSBT, seed and network cases with SeedSigner 0.8.7 and with Seed Max v5.15, in English and in Italian: no difference.
 
 Everything else is interface, touch, camera, battery and menus:
 
@@ -70,10 +70,21 @@ Everything else is interface, touch, camera, battery and menus:
 - **Scanner zoom 1×/2×/3×** (camera ISP crop) for small address QR codes.
 - **Seed words** are typed on a keyboard that lights only the letters still leading to a BIP-39 word, with up to four candidate words. After the last word they are reviewed all together, numbered as on the backup sheet and hidden until *Show*, with the BIP-39 checksum: *Confirm* only when it is right, tap a word to rewrite it. SeedSigner's own view still receives the words: only the screen is new.
 - **Passphrase on three lines** of 40 characters, with spaces shown as dots: a passphrase that differs by one space is a different wallet.
-- **Address verified** shows the whole address in groups of four, not a shortened one.
-- **Tools:** Calc 12th/24th word, Address explorer, Verify address, BIP-85 child seed (SeedSigner's own BIP-85 code, the child's words on one screen). No *New seed* from the camera or from dice on the device: seeds are created off the device and loaded. *Load a seed* also offers Electrum seeds.
-- **Settings on one list:** Bitcoin network, Denomination, Touch calibration, Battery, Donate. The security-relevant settings are fixed by the build and can't be changed by the menus or by a SettingsQR: no *Persistent Settings* (nothing is ever read from or written to the microSD), message signing off, privacy and dire warnings on, passphrase offered, script type and xpub format asked where they are used. Display preferences can still change: the language (for the session), QR density, scanner zoom and the QR screen's background.
-- **Own look:** a "SEED MAX" splash with language chips (EN IT FR ES DE, for the current session only), a night-blue palette, an animated neon-grid screensaver. No SeedSigner logo and no sponsor logos: they belong to the SeedSigner project.
+- **Whole addresses.** *Will Send*, *Your Change* and *Address verified* show the whole address in groups of four, in the largest type that fits, never a shortened one.
+- **Load a seed:** Scan a SeedQR, Enter 12-word seed, Enter 24-word seed, Scan multisig descriptor, Calc 12th/24th word (SeedSigner's own tool, unchanged: after 11 or 23 words you pick the last word's free bits, or *Finalize with zeros*, which sets them to zero and adds no entropy). No Electrum seeds: SeedSigner's setting is fixed off and the entry is in no menu (SeedSigner's Electrum code is untouched).
+- **Tools:** Address explorer, Verify address, Seed builder, BIP-85 child seed (SeedSigner's own BIP-85 code, the child's words on one screen; *Load into session* then loads the child like any other seed, after a confirmation that shows child number, fingerprint and parent: RAM only, gone at power-off), Multisig coordinator. No seed from the camera's image and no random number from the device: you make the entropy yourself, with dice or a coin, or you load a seed made elsewhere.
+- **Multisig coordinator** (Tools). Builds an M-of-N P2WSH `sortedmulti` wallet (N from 2 to 5) from keys of seeds loaded on the Max and from scanned xpubs, exports the descriptor as a static QR with checksum (read by Sparrow and Nunchuk) and shows Receive #0 to compare with the other coordinator. Twin wallets and repeated keys are refused. A BIP-85 child can be one of the cosigners.
+- **Multisig wallets in memory.** Up to five wallets, from the coordinator or from a scanned descriptor, are kept in RAM. When every input of a PSBT belongs to one of them, the change is verified against it without scanning the descriptor again; if more than one wallet owns the PSBT, none is used. Otherwise everything works as in SeedSigner. A descriptor scanned for one PSBT is never inherited by a later one.
+- **"One backup, two keys" warning.** If two keys of the same multisig wallet come from one backup (a BIP-85 parent and its child, two siblings, a grandchild, or the same seed twice), Seed Max says that a single backup can spend the wallet, and goes on only with a long press. It checks both the coordinator and scanned descriptors. It does **not** recognise children above index 20, 18-word children, xpubs of children derived with a passphrase, or children whose parent was never loaded on the device: in those cases a missing warning doesn't prove the keys are independent.
+- **Backing up a BIP-85 child used as a cosigner.** The child's backup is its parent: the parent's words, the parent's passphrase if it has one, the child index and the number of words. Write the index and the word count next to the parent's backup, or write down the child's own words: the parent alone can't rebuild the cosigner.
+- **Seed builder** (Tools). *12-word seed* and *24-word seed*: the entropy is typed as bits with two keys, 0 and 1, 11 per word. After each word the device shows its BIP-39 index (0000–2047) and the word, so you can check the mapping by hand against a printed list. For the last word you give 7 bits (12 words) or 3 (24 words) and the device adds the checksum with SeedSigner's own `calculate_checksum`, shown in separate boxes. A summary with indices and fingerprint, then *Load into session* after a confirmation (RAM only). *Instructions*: seven pages on doing it alone, away from eyes and cameras, writing each word on paper as soon as it is complete, and testing the seed (with the fingerprint, passphrase included) before any metal backup or funds; the methods from best to worst: two twin D20 compared (von Neumann), two or three D6 summed and rolled twice, a coin flipped twice, a single D6 (not advised, and why). *BIP-39 word list*: the 2048 words by prefix or by index, with their 11 bits.
+  **The device does not judge your entropy**: it only refuses bits that are all equal. Randomness is up to whoever throws the dice. With two D20 von Neumann's comparison removes the bias only if the two dice behave the same; with D6 summed or a coin it always does, as long as every bit uses fresh throws.
+  Public test vectors, to check your build (never use them for real funds):
+  - 12 words, fingerprint `39d92ab1`: bits `00101010011 01011101100 00011010111 01000100100 10000111101 01101011100 11011111111 10111001010 01111001110 01110111101 10100000110 0101110` → *clerk frown brain duty marble high that rich keep jeans patch frame*
+  - 24 words, fingerprint `70060dd3`: *reopen birth pipe fragile lend never seven install puppy sad corn wrestle hollow focus carry diesel series breeze bulb rocket more extra inject win*
+- **Languages.** English and Italian. The Italian covers the whole Max (coordinator, wallets in memory, BIP-85, Seed builder, battery) and the SeedSigner texts its catalogue leaves in English; technical terms (Native Segwit, Mainnet, fee, input…) and some SeedSigner error messages stay in English. Translations change only the text shown: the hold-to-confirm on *Approve* and *Skip verification* is the same in both languages.
+- **Settings on one list:** Bitcoin network, Denomination, Brightness, Battery, Donate. The security-relevant settings are fixed by the build and can't be changed by the menus or by a SettingsQR: no *Persistent Settings* (nothing is ever read from or written to the microSD), message signing off, privacy and dire warnings on, passphrase offered, script type and xpub format asked where they are used. Display preferences can still change: the language (English or Italian, on the splash, for the session; a SettingsQR can't change it), the display brightness (100 / 85 / 70 / 55 %, for the session; QR codes are always shown at full brightness), QR density, scanner zoom and the QR screen's background. The touch calibration is built into the image and is no longer in Settings.
+- **Own look:** a "SEED MAX" splash with language chips (EN IT, for the current session only), a night-blue palette, an animated neon-grid screensaver. No SeedSigner logo and no sponsor logos: they belong to the SeedSigner project.
 
 Tests: `tests/test_seedsigner_max*.py`, `tests/seedsigner_max_*.py`, `tests/test_seedmax_*.py` and `tests/seedmax_identity.py`, plus SeedSigner's own test suite. They include a real-time harness that drives the real screens with scripted touches.
 
@@ -103,6 +114,7 @@ Each [release](../../releases) has the `.img`, `SHA256SUMS` and `SHA256SUMS.asc`
 # 1. get my key (verify the fingerprint below from at least two places:
 #    this README, my GitHub profile, keys.openpgp.org)
 gpg --keyserver hkps://keys.openpgp.org --recv-keys 513B35830E4F869EFC6D9534F1A05CB16C898D92
+#    or, if your gpg skips it ("no user ID"): curl -fsSL https://github.com/Ollen47.gpg | gpg --import
 
 # 2. verify the signature, then the files
 gpg --verify SHA256SUMS.asc SHA256SUMS
@@ -127,21 +139,21 @@ It only reads the two image files: no root rights, nothing mounted, nothing inst
 #    and verify it with SeedSigner's own instructions first
 # 2. this repository at the release tag, with its signature checked
 git clone https://github.com/perseo-lab/seed-max.git
-git -C seed-max tag -v v5.9
+git -C seed-max tag -v v5.15
 # 3. the audit
-python3 seed-max/tools/ssmax_image_audit.py seedsigner_os.0.8.7.pi0.img seed-max-v5.9-pi0.img \
-    --app-tree seed-max --app-rev v5.9
+python3 seed-max/tools/ssmax_image_audit.py seedsigner_os.0.8.7.pi0.img seed-max-v5.15-pi0.img \
+    --app-tree seed-max --app-rev v5.15
 echo "exit status: $?"
 ```
 
 Exit status `0` means: operating system identical to SeedSigner 0.8.7, application identical to the tag. Without `--app-tree` the tool never exits with `0`: it exits with `4` (incomplete), because the application was not compared with any source. If the tag given with `--app-rev` doesn't exist, it stops with an error (`2`) instead of comparing whatever is checked out. The bytecode check recompiles the changed `.py` files, so it needs CPython 3.12 (any 3.12.x). With another Python the tool exits with `4` and says which checks it could not run; run it in `docker run --rm -v "$PWD":/w -w /w python:3.12 python3 seed-max/tools/ssmax_image_audit.py ...` instead.
 
-What the audit does **not** verify: three subset fonts (NotoSans JP/KR/SC) are reported as different, because they are cut at build time by whatever fonttools version is installed, and the `egg-info` metadata. The fonts draw text, digits included, only when the language is Japanese, Korean or Chinese: the Max's own menus offer only EN IT FR ES DE, but a SettingsQR can still select those languages.
+What the audit does **not** verify: three subset fonts (NotoSans JP/KR/SC) are reported as different, because they are cut at build time by whatever fonttools version is installed, and the `egg-info` metadata. The fonts draw text, digits included, only when the language is Japanese, Korean or Chinese: the Max offers only English and Italian, and a SettingsQR can't change the language.
 
 **Building from source.** The images are built with [SeedSigner OS](https://github.com/SeedSigner/seedsigner-os) (the 0.8.7 checkout), with this repository and the release tag as the app source:
 
 ```bash
-SS_ARGS="--pi0 --app-repo=<this repository> --app-branch=v5.9" docker compose up --force-recreate --build
+SS_ARGS="--pi0 --app-repo=<this repository> --app-branch=v5.15" docker compose up --force-recreate --build
 ```
 
 The build is deterministic in practice (fixed `SOURCE_DATE_EPOCH`, `mkfs.vfat --invariant`): two builds of the same tag give the same operating system and the same application files, which the audit above checks.
