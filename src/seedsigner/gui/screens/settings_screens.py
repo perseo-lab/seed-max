@@ -13,6 +13,7 @@ from seedsigner.gui.screens.screen import BaseScreen, BaseTopNavScreen, ButtonLi
 from seedsigner.hardware.buttons import HardwareButtonsConstants
 from seedsigner.hardware.camera import Camera
 from seedsigner.models.settings import SettingsConstants
+from seedsigner.models.threads import BaseThread
 
 
 
@@ -200,7 +201,7 @@ class IOTestScreen(BaseTopNavScreen):
                             -1, int((self.canvas_height - msg_height)/ 2) - 1,
                             self.canvas_width + 1, int((self.canvas_height + msg_height)/ 2) + 1
                         ),
-                        fill="black",
+                        fill=GUIConstants.BACKGROUND_COLOR,
                         outline=GUIConstants.ACCENT_COLOR,
                         width=1,
                     )
@@ -289,6 +290,41 @@ class IOTestScreen(BaseTopNavScreen):
                 self.renderer.show_image()
 
             time.sleep(0.1)
+
+
+
+@dataclass
+class SeedMaxDonateScreen(ButtonListScreen):
+    """
+    Seed Max (0032, 0035): who to thank, and how: Lightning or on-chain. The chosen QR
+    comes on the next screen, full size.
+    Texts in the splash's languages (seedmax.DONATE_STRINGS), English otherwise.
+    """
+    is_bottom_list: bool = True
+
+    def __post_init__(self):
+        from seedsigner.gui import seedmax
+        from seedsigner.models.settings import Settings
+        from seedsigner.models.settings_definition import SettingsConstants
+        lang = Settings.get_instance().get_value(SettingsConstants.SETTING__LOCALE)
+        self.title = _("Donate")
+        # 0035: two ways, each opening its QR: Lightning (BOLT12) and on-chain (Silent Payments)
+        self.button_data = [ButtonOption(seedmax.donate_text(lang, "ln"), right_icon_name=SeedSignerIconConstants.CHEVRON_RIGHT),
+                            ButtonOption(seedmax.donate_text(lang, "sp"), right_icon_name=SeedSignerIconConstants.CHEVRON_RIGHT)]
+        super().__post_init__()
+
+        y = self.top_nav.height + 3 * GUIConstants.COMPONENT_PADDING
+        for key, color, size in (("free", GUIConstants.BODY_FONT_COLOR, GUIConstants.get_body_font_size() + 2),
+                                 ("how", GUIConstants.ACCENT_COLOR, GUIConstants.get_body_font_size() + 2),
+                                 ("wallets", GUIConstants.LABEL_FONT_COLOR, GUIConstants.get_body_font_size())):
+            area = TextArea(
+                text=seedmax.donate_text(lang, key),
+                font_color=color,
+                font_size=size,
+                screen_y=y,
+            )
+            self.components.append(area)
+            y += area.height + (3 if key == "how" else 2) * GUIConstants.COMPONENT_PADDING
 
 
 
@@ -409,13 +445,15 @@ class VersionScreen(BaseTopNavScreen):
             ))
 
         # Pin the timestamp centered to the bottom of the screen
-        last_edit_str = self.version_timestamp.strftime("%Y-%m-%d %H:%M:%S UTC")
-        self.components.append(TextArea(
-            text=last_edit_str,
-            font_name=timestamp_font_name,
-            font_size=timestamp_font_size,
-            screen_y=self.canvas_height - (-1 * timestamp_char_height) - GUIConstants.EDGE_PADDING,
-        ))
+        # (Seed Max (v6): only when the build has one, see VersionView.run_seedmax())
+        if self.version_timestamp is not None:
+            last_edit_str = self.version_timestamp.strftime("%Y-%m-%d %H:%M:%S UTC")
+            self.components.append(TextArea(
+                text=last_edit_str,
+                font_name=timestamp_font_name,
+                font_size=timestamp_font_size,
+                screen_y=self.canvas_height - (-1 * timestamp_char_height) - GUIConstants.EDGE_PADDING,
+            ))
 
 
 
@@ -449,3 +487,487 @@ class SettingsQRConfirmationScreen(ButtonListScreen):
             auto_line_break=True,
             screen_y=start_y
         ))
+
+
+
+def wait_touch_release(device, deadline: float, clear_samples: int = 10) -> bool:
+    """
+    SeedSigner Max: wait until the panel has read empty `clear_samples` times in a row
+    (~10 ms apart: ~100 ms without contact). False if `deadline` passes first.
+    """
+    clear = 0
+    while time.time() < deadline:
+        clear = clear + 1 if device.read_raw() is None else 0
+        if clear >= clear_samples:
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def read_raw_press(device, deadline: float, min_samples: int, max_samples: int, drop_first: int = None):
+    """
+    SeedSigner Max: the raw (x, y, pressure) readings of one deliberate press, ~10 ms
+    apart, or None if `deadline` passes first. A press counts once it has `min_samples`
+    consecutive readings beyond the first `drop_first` (landing noise, dropped later by
+    `press_stats()`); a shorter contact is a bounce and is forgotten. Reading stops at
+    the release, or once `max_samples` readings were collected (finger still down).
+    """
+    from seedsigner.hardware.touch import PRESS_DROP_FIRST
+    if drop_first is None:
+        drop_first = PRESS_DROP_FIRST
+    needed = min_samples + drop_first
+    samples = []
+    while time.time() < deadline:
+        raw = device.read_raw()
+        if raw is None:
+            if len(samples) >= needed:
+                break
+            samples = []        # too short: a bounce, not a press
+        else:
+            samples.append(tuple(raw[:3]))
+            if len(samples) >= max(max_samples, needed):
+                break
+        time.sleep(0.01)
+    if len(samples) < needed:
+        return None
+    return samples
+
+
+
+@dataclass
+class TouchCalibrationScreen(BaseScreen):
+    """
+    SeedSigner Max: four-point touch calibration.
+
+    Shows a cross near each corner in turn; the user presses its center. The raw ADC
+    readings are collected straight from the XPT2046 (no calibration applied), the
+    median of each press is kept, and an affine transform is fitted to the four points
+    by least squares. Returns (TouchCalibration, max_error_px), or None if the user
+    stops touching the screen for TIMEOUT_S (e.g. opened it by mistake).
+    """
+    TARGET_INSET = 40              # px from the screen edges
+    MIN_SAMPLES = 8                # stable readings kept (after the first 3) before a press counts
+    MAX_SAMPLES = 25               # readings collected per press, the dropped ones included
+    TIMEOUT_S = 30
+
+    def __post_init__(self):
+        super().__post_init__()
+        inset = self.TARGET_INSET
+        self.targets = [
+            (inset, inset),
+            (self.canvas_width - inset, inset),
+            (self.canvas_width - inset, self.canvas_height - inset),
+            (inset, self.canvas_height - inset),
+        ]
+        self.instructions_font = Fonts.get_font(GUIConstants.get_body_font_name(), GUIConstants.get_body_font_size())
+
+
+    def _render_target(self, index: int):
+        x, y = self.targets[index]
+        self.clear_screen()
+        size = 14
+        self.image_draw.ellipse((x - size, y - size, x + size, y + size), outline=GUIConstants.ACCENT_COLOR, width=2)
+        self.image_draw.line((x - 2 * size, y, x + 2 * size, y), fill=GUIConstants.ACCENT_COLOR, width=2)
+        self.image_draw.line((x, y - 2 * size, x, y + 2 * size), fill=GUIConstants.ACCENT_COLOR, width=2)
+        self.image_draw.text(
+            (int(self.canvas_width / 2), int(self.canvas_height / 2) - GUIConstants.COMPONENT_PADDING),
+            _("Touch calibration") + f"  {index + 1}/{len(self.targets)}",
+            fill=GUIConstants.BODY_FONT_COLOR, font=self.instructions_font, anchor="ms")
+        self.image_draw.text(
+            (int(self.canvas_width / 2), int(self.canvas_height / 2) + 2 * GUIConstants.COMPONENT_PADDING + 4),
+            _("Press the center of the cross"),
+            fill=GUIConstants.LABEL_FONT_COLOR, font=self.instructions_font, anchor="ms")
+
+
+    def _render(self):
+        self._render_target(0)
+
+
+    def _wait_release(self, device, deadline: float) -> bool:
+        """ Wait for ~100 ms without contact """
+        return wait_touch_release(device, deadline)
+
+
+    def _read_press(self, device, deadline: float):
+        """
+        Median raw (x, y) of one deliberate press, or None on timeout. The first
+        PRESS_DROP_FIRST readings of the press (landing noise) are dropped; MIN_SAMPLES
+        counts the readings kept after that.
+        """
+        from seedsigner.hardware.touch import press_stats
+        samples = read_raw_press(device, deadline, self.MIN_SAMPLES, self.MAX_SAMPLES)
+        if samples is None:
+            return None
+        stats = press_stats(samples)
+        return (stats.x, stats.y)
+
+
+    def _run(self):
+        from seedsigner.hardware.touch import TouchCalibration
+        device = self.hw_inputs._get_touch_device()
+        if device is None:
+            return None
+
+        raw_points = []
+        for index in range(len(self.targets)):
+            if index > 0:
+                with self.renderer.lock:
+                    self._render_target(index)
+                    self.renderer.show_image()
+
+            deadline = time.time() + self.TIMEOUT_S
+            # The finger that opened this screen, or pressed the previous cross, must go first
+            if not self._wait_release(device, deadline):
+                return None
+            point = self._read_press(device, deadline)
+            if point is None:
+                return None
+            raw_points.append(point)
+
+        # Don't let the last press leak into the next screen as a tap
+        self.hw_inputs.touch_require_release = True
+
+        try:
+            calibration = TouchCalibration.solve(raw_points, self.targets)
+        except ValueError:
+            return None
+        return (calibration, calibration.max_error(raw_points, self.targets))
+
+
+
+@dataclass
+class TouchCalibrationResultScreen(ButtonListScreen):
+    """
+    SeedSigner Max: the new calibration is already active while this screen is shown,
+    so reaching "Keep" proves it works. If nothing is chosen within CONFIRM_TIMEOUT_S
+    (e.g. the new calibration is so wrong the buttons can't be hit) it returns "timeout"
+    and the view restores the previous calibration.
+    """
+    CONFIRM_TIMEOUT_S = 15
+    calibration_values: tuple = None
+    max_error_px: float = 0.0
+
+    def __post_init__(self):
+        self.title = _("Touch calibration")
+        self.show_back_button = False
+        self.is_bottom_list = True
+        self.button_data = [ButtonOption("Keep"), ButtonOption("Discard")]
+        super().__post_init__()
+
+        a, b, c, d, e, f = self.calibration_values
+        self.components.append(TextArea(
+            text=_("Max error: {} px").format(round(self.max_error_px, 1)),
+            screen_y=self.top_nav.height,
+        ))
+        self.components.append(TextArea(
+            # The six values to copy into hw_profile.TOUCH_CALIBRATION
+            text=f"{a:.5f}, {b:.5f}, {c:.2f},\n{d:.5f}, {e:.5f}, {f:.2f}",
+            font_name=GUIConstants.FIXED_WIDTH_FONT_NAME,
+            font_color=GUIConstants.LABEL_FONT_COLOR,
+            screen_y=self.components[-1].screen_y + self.components[-1].height + GUIConstants.COMPONENT_PADDING,
+        ))
+        self.deadline = time.time() + self.CONFIRM_TIMEOUT_S
+        self.threads.append(TouchCalibrationResultScreen.TimeoutThread(self))
+
+
+    class TimeoutThread(BaseThread):
+        def __init__(self, screen):
+            super().__init__()
+            self.screen = screen
+
+        def run(self):
+            while self.keep_running:
+                if time.time() >= self.screen.deadline:
+                    self.screen.hw_inputs.trigger_override()
+                    return
+                time.sleep(0.1)
+
+
+    def _run_callback(self):
+        if time.time() >= self.deadline:
+            return "timeout"
+        return None
+
+
+
+@dataclass
+class TouchRawTestScreen(BaseScreen):
+    """
+    SeedSigner Max: diagnostic touch test (hw_profile.TOUCH_RAW_TEST_AT_BOOT).
+
+    Five numbered targets (four corners and the center). For each deliberate press the
+    raw XPT2046 readings are summarized in one log line: median position with half the
+    range of each axis, median pressure, number of readings. After the fifth press, the
+    least-squares fit of the five raw points to the five targets and its worst error.
+    Uses raw readings only, so it works with any calibration, even a wildly wrong one.
+
+    A strip of color bars (red, green, blue, white, orange #FF9F0A, black) under the
+    title checks the display's colors at the same time.
+
+    Ends on a press after the fifth one, or when nobody touches the screen for
+    TIMEOUT_S at any stage. Returns the list of PressStats (possibly incomplete).
+    """
+    TIMEOUT_S = 120
+    MIN_SAMPLES = 8                # stable readings kept (after the first 3) before a press counts
+    MAX_SAMPLES = 50               # readings collected per press, the dropped ones included
+    TARGETS = [(40, 40), (440, 40), (440, 280), (40, 280), (240, 160)]
+
+    # Layout (480x320 landscape)
+    TITLE_Y = 13                   # centers of the title and instruction lines
+    INSTRUCTION_Y = 35
+    COLOR_BARS_Y = 60              # top of the color strip (below the top corner targets)
+    COLOR_BAR_SIZE = (70, 28)
+    COLOR_BAR_GAP = 8
+    FIT_Y = 94                     # fit result: three lines above the center target
+    LOG_Y = 180                    # press log: five lines below the center target
+    LINE_HEIGHT = 18
+    TEXT_LEFT = 64                 # log and fit text stay clear of the corner targets (x 64..416)
+    RAW_Y = 298                    # raw bytes of the last read: under the bottom targets
+    FIXED_FONT_SIZE = 16
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.title_font = Fonts.get_font(GUIConstants.get_top_nav_title_font_name(), GUIConstants.get_body_font_size())
+        self.small_font = Fonts.get_font(GUIConstants.get_body_font_name(), GUIConstants.LABEL_FONT_SIZE)
+        self.fixed_font = Fonts.get_font(GUIConstants.FIXED_WIDTH_FONT_NAME, self.FIXED_FONT_SIZE)
+        self.results = []
+        self.fit = None             # (TouchCalibration or None, max error px or None)
+        self.raw_response = None    # bytes of the XPT2046's last read during the last press
+
+
+    def raw_line(self) -> str | None:
+        """
+        The last read's response bytes 1-20 in hex: ten 4-digit words, one per conversion
+        (Z1 Z2 X0 X1 X2 X3 Y0 Y1 Y2 Y3). A sound word is 0xxx..7FF8 with the low 3 bits
+        zero (its last hex digit 0 or 8): a quick check of the byte alignment on the board.
+        """
+        if not self.raw_response or len(self.raw_response) < 21:
+            return None
+        return "r " + "".join(f"{b:02X}" for b in self.raw_response[1:21])
+
+
+    @classmethod
+    def color_bars(cls):
+        """ (label, fill, text color, outline) of each box of the color strip, in order """
+        return [
+            ("RED", (255, 0, 0), "white", None),
+            ("GREEN", (0, 255, 0), "black", None),
+            ("BLUE", (0, 0, 255), "white", None),
+            ("WHITE", (255, 255, 255), "black", None),
+            ("ORANGE", "#FF9F0A", "black", None),    # Seed Max (0031): a fixed test colour, not the accent
+            ("BLACK", (0, 0, 0), "white", (255, 255, 255)),
+        ]
+
+
+    @classmethod
+    def color_bar_rects(cls):
+        width, height = cls.COLOR_BAR_SIZE
+        count = len(cls.color_bars())
+        total = count * width + (count - 1) * cls.COLOR_BAR_GAP
+        x = int((480 - total) / 2)
+        rects = []
+        for _ in range(count):
+            rects.append((x, cls.COLOR_BARS_Y, x + width - 1, cls.COLOR_BARS_Y + height - 1))
+            x += width + cls.COLOR_BAR_GAP
+        return rects
+
+
+    def fit_lines(self) -> list[str]:
+        if self.fit is None:
+            return []
+        calibration, max_error = self.fit
+        if calibration is None:
+            return ["fit failed: points collinear"]
+        a, b, c, d, e, f = calibration.as_tuple()
+        return [
+            f"fit err {max_error:.0f} px",
+            f"a={a:.5f} b={b:.5f} c={c:.2f}",
+            f"d={d:.5f} e={e:.5f} f={f:.2f}",
+        ]
+
+
+    def _render_target(self, index: int):
+        x, y = self.TARGETS[index]
+        if index < len(self.results):
+            color = GUIConstants.LABEL_FONT_COLOR            # done
+        elif index == len(self.results):
+            color = GUIConstants.ACCENT_COLOR                # press this one next
+        else:
+            color = GUIConstants.BODY_FONT_COLOR
+        size = 8
+        self.image_draw.ellipse((x - size, y - size, x + size, y + size), outline=color, width=2)
+        self.image_draw.line((x - 12, y, x + 12, y), fill=color, width=1)
+        self.image_draw.line((x, y - 12, x, y + 12), fill=color, width=1)
+        # Number beside the target, on the side facing the middle of the screen
+        label_x = x + 22 if x <= 240 else x - 22
+        self.image_draw.text((label_x, y), str(index + 1), fill=color, font=self.fixed_font, anchor="mm")
+
+
+    def _render(self):
+        self.clear_screen()
+        draw = self.image_draw
+        center_x = int(self.canvas_width / 2)
+        draw.text((center_x, self.TITLE_Y), "Touch test", fill=GUIConstants.BODY_FONT_COLOR, font=self.title_font, anchor="mm")
+
+        if len(self.results) < len(self.TARGETS):
+            instruction, color = "Hold each target ~1 s, in order 1-5", GUIConstants.LABEL_FONT_COLOR
+        else:
+            instruction, color = "Touch anywhere to continue", GUIConstants.BODY_FONT_COLOR
+        draw.text((center_x, self.INSTRUCTION_Y), instruction, fill=color, font=self.small_font, anchor="mm")
+
+        # Color strip: redrawn with every refresh of this screen
+        for (label, fill, text_color, outline), rect in zip(self.color_bars(), self.color_bar_rects()):
+            draw.rectangle(rect, fill=fill, outline=outline, width=1)
+            draw.text((int((rect[0] + rect[2]) / 2), int((rect[1] + rect[3]) / 2)), label, fill=text_color, font=self.small_font, anchor="mm")
+
+        for i, line in enumerate(self.fit_lines()):
+            draw.text((self.TEXT_LEFT, self.FIT_Y + i * self.LINE_HEIGHT), line, fill=GUIConstants.BODY_FONT_COLOR, font=self.fixed_font)
+
+        for index in range(len(self.TARGETS)):
+            self._render_target(index)
+
+        for i, stats in enumerate(self.results):
+            draw.text((self.TEXT_LEFT, self.LOG_Y + i * self.LINE_HEIGHT), stats.log_line(i + 1), fill=GUIConstants.BODY_FONT_COLOR, font=self.fixed_font)
+
+        raw = self.raw_line()
+        if raw:
+            draw.text((self.TEXT_LEFT, self.RAW_Y), raw, fill=GUIConstants.LABEL_FONT_COLOR, font=self.fixed_font)
+
+
+    def _refresh(self):
+        with self.renderer.lock:
+            self._render()
+            self.renderer.show_image()
+
+
+    def _run(self):
+        import logging
+        from seedsigner.hardware.touch import TouchCalibration, press_stats
+        logger = logging.getLogger(__name__)
+
+        device = self.hw_inputs._get_touch_device()
+        if device is None:
+            return self.results
+
+        try:
+            for index in range(len(self.TARGETS)):
+                deadline = time.time() + self.TIMEOUT_S
+                # The previous press (or a finger left on the panel) must go first
+                if not wait_touch_release(device, deadline):
+                    return self.results
+                samples = read_raw_press(device, deadline, self.MIN_SAMPLES, self.MAX_SAMPLES)
+                if samples is None:
+                    return self.results
+                stats = press_stats(samples)
+                self.results.append(stats)
+                raw = getattr(device, "last_response", None)
+                self.raw_response = list(raw) if isinstance(raw, (list, tuple, bytes)) else None
+                logger.info(f"Touch test target {self.TARGETS[index]}: {stats.log_line(index + 1)}")
+
+                if len(self.results) == len(self.TARGETS):
+                    raw_points = [(r.x, r.y) for r in self.results]
+                    try:
+                        calibration = TouchCalibration.solve(raw_points, self.TARGETS)
+                        self.fit = (calibration, calibration.max_error(raw_points, self.TARGETS))
+                    except ValueError:
+                        self.fit = (None, None)
+                    logger.info(f"Touch test fit: {' | '.join(self.fit_lines())}")
+                self._refresh()
+
+            # "Touch anywhere to continue": one more deliberate press, or the timeout
+            deadline = time.time() + self.TIMEOUT_S
+            if wait_touch_release(device, deadline):
+                read_raw_press(device, deadline, self.MIN_SAMPLES, self.MIN_SAMPLES)
+            return self.results
+
+        finally:
+            # Let go of the panel before the next screen: the press that ended the test
+            # must not count there (the calibration also waits for a release first)
+            wait_touch_release(device, time.time() + 5)
+            self.hw_inputs.touch_require_release = True
+
+
+
+@dataclass
+class BatteryInfoScreen(BaseTopNavScreen):
+    """
+    SeedSigner Max v5: what the UPS HAT (C)'s INA219 reads, live (one reading a second
+    while the screen is open): cell voltage, current (< 0 = the cell feeds the Pi),
+    estimated charge, cable detected or not, the chip's address and the raw registers.
+    """
+    REFRESH_S = 1.0
+    TEXT_LEFT = 24
+    LINE_HEIGHT = 30
+
+    def __post_init__(self):
+        self.title = _("Battery")
+        self.show_back_button = True
+        super().__post_init__()
+        self.font = Fonts.get_font(GUIConstants.FIXED_WIDTH_FONT_NAME, 18)
+        self.threads.append(BatteryInfoScreen.RefreshThread(self))
+
+
+    def lines(self) -> list[str]:
+        from seedsigner.hardware.power import BatteryMonitor
+        monitor = BatteryMonitor.get_instance()
+        gauge = getattr(monitor, "gauge", None)
+        latest = getattr(monitor, "latest", None)
+        shown = monitor.current
+        if gauge is None or gauge.address is None:
+            return [_("INA219: not found (yet)")]
+        out = [_("INA219 at 0x{address}").format(address=f"{gauge.address:02X}")]
+        if latest is None:
+            return out + [_("no reading yet")]
+        # 0050: whole lines are translated; a translation keeps the label 10 characters wide,
+        # so that the values stay in one column (fixed-width font)
+        if not latest.on_external_power:
+            cable = _("cable     no")
+        elif latest.charging:
+            cable = _("cable     yes (charging)")
+        else:
+            cable = _("cable     yes (charged)")
+        out += [
+            _("voltage   {value} V").format(value=f"{latest.voltage:.3f}"),
+            _("current   {value} mA").format(value=f"{latest.current_ma:+.1f}"),
+            cable,
+            _("estimate  {value}%").format(value=latest.percent),
+        ]
+        if shown is not None:
+            percent = monitor.shown_percent()
+            out.append(_("shown     {value}").format(value="--" if percent is None else f"{percent}%"))
+        if gauge.last_raw:
+            bus_raw, shunt_raw = gauge.last_raw
+            out.append(f"raw  bus {bus_raw:04X}  shunt {shunt_raw:04X}")
+        return out
+
+
+    def _render(self):
+        super()._render()
+        self.render_lines()
+
+
+    def render_lines(self):
+        top = self.top_nav.height + GUIConstants.COMPONENT_PADDING
+        self.image_draw.rectangle((0, top, self.canvas_width, self.canvas_height), fill=GUIConstants.BACKGROUND_COLOR)
+        for i, line in enumerate(self.lines()):
+            self.image_draw.text((self.TEXT_LEFT, top + i * self.LINE_HEIGHT), line, fill=GUIConstants.BODY_FONT_COLOR, font=self.font)
+
+
+    class RefreshThread(BaseThread):
+        def __init__(self, screen):
+            super().__init__()
+            self.screen = screen
+
+        def run(self):
+            from seedsigner.hardware.power import BatteryMonitor
+            monitor = BatteryMonitor.get_instance()
+            monitor.fast = True
+            try:
+                while self.keep_running:
+                    time.sleep(self.screen.REFRESH_S)
+                    with self.screen.renderer.lock:
+                        self.screen.render_lines()
+                        self.screen.top_nav.render()
+                        self.screen.renderer.show_image()
+            finally:
+                monitor.fast = False

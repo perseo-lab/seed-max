@@ -6,7 +6,7 @@ from seedsigner.gui.screens import (RET_CODE__BACK_BUTTON, ButtonListScreen, set
 from seedsigner.gui.screens.screen import ButtonOption
 from seedsigner.models.settings import Settings, SettingsConstants, SettingsDefinition
 
-from .view import View, Destination, MainMenuView
+from .view import View, Destination, MainMenuView, RemoveMicroSDWarningView
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +16,10 @@ class SettingsMenuView(View):
     ADVANCED = ButtonOption("Advanced", right_icon_name=SeedSignerIconConstants.CHEVRON_RIGHT)
     HARDWARE = ButtonOption("Hardware", right_icon_name=SeedSignerIconConstants.CHEVRON_RIGHT)
     IO_TEST = ButtonOption("I/O test")
+    TOUCH_CALIBRATION = ButtonOption("Touch calibration")   # SeedSigner Max
+    BRIGHTNESS = ButtonOption("Brightness")                 # Seed Max (0046)
+    BRIGHTNESS_ATTR = "seedmax_brightness"                  # Seed Max (0046): `selected_attr` coming back from it
+    BATTERY = ButtonOption("Battery")                       # SeedSigner Max v5
     DONATE = ButtonOption("Donate")
     VERSION = ButtonOption("Version")
 
@@ -30,9 +34,14 @@ class SettingsMenuView(View):
 
 
     def run(self):
+        from seedsigner.hardware import hw_profile
+        if hw_profile.is_max_profile():
+            return self.run_seedmax()
+
         settings_entries = SettingsDefinition.get_settings_entries(
             visibility=self.visibility
         )
+
         button_data: list[ButtonOption] = [ButtonOption(e.display_name) for e in settings_entries]
 
         if self.visibility == SettingsConstants.VISIBILITY__GENERAL:
@@ -42,7 +51,11 @@ class SettingsMenuView(View):
             button_data.append(self.ADVANCED)
             next_destination = Destination(SettingsMenuView, view_args={"visibility": SettingsConstants.VISIBILITY__ADVANCED})
 
-            button_data.append(self.IO_TEST)
+            # SeedSigner Max (0030): the I/O test shows the classic joystick and KEY1-3,
+            # which the Max does not have
+            from seedsigner.hardware import hw_profile
+            if not hw_profile.is_max_profile():
+                button_data.append(self.IO_TEST)
             button_data.append(self.DONATE)
             button_data.append(self.VERSION)
 
@@ -56,6 +69,10 @@ class SettingsMenuView(View):
         elif self.visibility == SettingsConstants.VISIBILITY__HARDWARE:
             title = "Hardware"
             next_destination = None
+
+            from seedsigner.hardware import hw_profile
+            if hw_profile.has_battery_gauge():
+                button_data.append(self.BATTERY)
 
         elif self.visibility == SettingsConstants.VISIBILITY__DEVELOPER:
             title = _("Dev Options")
@@ -99,6 +116,12 @@ class SettingsMenuView(View):
         elif button_data[selected_menu_num] == self.IO_TEST:
             return Destination(IOTestView)
 
+        elif button_data[selected_menu_num] == self.TOUCH_CALIBRATION:
+            return Destination(TouchCalibrationView)
+
+        elif button_data[selected_menu_num] == self.BATTERY:
+            return Destination(BatteryInfoView)
+
         elif button_data[selected_menu_num] == self.DONATE:
             return Destination(DonateView)
         
@@ -110,6 +133,107 @@ class SettingsMenuView(View):
 
         else:
             return Destination(SettingsEntryUpdateSelectionView, view_args=dict(attr_name=settings_entries[selected_menu_num].attr_name, parent_initial_scroll=initial_scroll))
+
+
+    def run_seedmax(self):
+        """
+        Seed Max (0037): one Settings list, no Advanced or Hardware
+        submenus. Bitcoin network first, then the other general and advanced entries
+        (not the language: it comes from the splash chips), then Brightness (0046),
+        Battery, Donate and Version (v6). Coming back from an entry of any visibility lands here, on
+        that entry.
+
+        Seed Max v5.13 (0044): no "Touch calibration" entry. Without
+        persistent settings a calibration made here only lasted until power-off, and the
+        panel's calibration is built into the image (hw_profile.TOUCH_CALIBRATION). A new
+        panel is calibrated with hw_profile.TOUCH_CALIBRATE_AT_BOOT, before building.
+        """
+        from seedsigner.hardware import hw_profile
+        settings_entries = [
+            e for vis in (SettingsConstants.VISIBILITY__GENERAL, SettingsConstants.VISIBILITY__ADVANCED, SettingsConstants.VISIBILITY__HARDWARE)
+            for e in SettingsDefinition.get_settings_entries(visibility=vis)
+            if e.attr_name != SettingsConstants.SETTING__LOCALE
+        ]
+        settings_entries.sort(key=lambda e: e.attr_name != SettingsConstants.SETTING__NETWORK)   # stable: network first
+        button_data: list[ButtonOption] = [ButtonOption(e.display_name) for e in settings_entries]
+        selected_button = 0
+        for i, entry in enumerate(settings_entries):
+            if self.selected_attr and entry.attr_name == self.selected_attr:
+                selected_button = i
+                break
+        button_data.append(self.BRIGHTNESS)
+        if self.selected_attr == self.BRIGHTNESS_ATTR:
+            selected_button = len(button_data) - 1
+        if hw_profile.has_battery_gauge():
+            button_data.append(self.BATTERY)
+        button_data.append(self.DONATE)
+        button_data.append(self.VERSION)     # v6: SeedSigner 0.8.8's Version screen, with the Max's own version
+        if self.selected_button_option is not None and self.selected_button_option in button_data[len(settings_entries):]:
+            selected_button = button_data.index(self.selected_button_option)
+
+        selected_menu_num = self.run_screen(
+            ButtonListScreen,
+            title=_("Settings"),
+            is_button_text_centered=False,
+            button_data=button_data,
+            selected_button=selected_button,
+            scroll_y_initial_offset=self.initial_scroll,
+        )
+        initial_scroll = self.screen.buttons[0].scroll_y if self.screen and self.screen.buttons else 0
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(MainMenuView)
+        if not isinstance(selected_menu_num, int) or isinstance(selected_menu_num, bool) \
+                or not 0 <= selected_menu_num < len(button_data):
+            return Destination(MainMenuView)
+        choice = button_data[selected_menu_num]
+        if selected_menu_num >= len(settings_entries):
+            if choice == self.BRIGHTNESS:
+                return Destination(SeedMaxBrightnessView, view_args=dict(parent_initial_scroll=initial_scroll))
+            if choice == self.BATTERY:
+                return Destination(BatteryInfoView)
+            if choice == self.VERSION:
+                return Destination(VersionView)
+            return Destination(DonateView)
+        return Destination(SettingsEntryUpdateSelectionView, view_args=dict(
+            attr_name=settings_entries[selected_menu_num].attr_name, parent_initial_scroll=initial_scroll))
+
+
+
+class SeedMaxBrightnessView(View):
+    """
+    Seed Max (0046): Settings > Brightness, for this session only
+    (hardware/displays/seedmax_brightness.py). The current level is checked; choosing
+    a level applies it at once and stays here, so the effect can be seen and changed
+    again. Back returns to Settings, on Brightness. Every boot starts at 100 %; QR
+    codes are always at full brightness.
+    """
+    def __init__(self, parent_initial_scroll: int = 0, selected_button: int = None):
+        super().__init__()
+        self.parent_initial_scroll = parent_initial_scroll
+        self.selected_button = selected_button
+
+
+    def run(self):
+        from seedsigner.hardware.displays import seedmax_brightness
+        levels = seedmax_brightness.LEVELS
+        current = seedmax_brightness.level()
+        checked = levels.index(current) if current in levels else 0
+        selected = self.selected_button if self.selected_button is not None else checked
+        ret = self.run_screen(
+            settings_screens.SettingsEntryUpdateSelectionScreen,
+            display_name=_("Brightness"),
+            button_data=[ButtonOption(f"{p} %") for p in levels],
+            selected_button=selected,
+            checked_buttons=[checked],
+            settings_entry_type=SettingsConstants.TYPE__SELECT_1,
+        )
+        if isinstance(ret, int) and not isinstance(ret, bool) and 0 <= ret < len(levels):
+            seedmax_brightness.set_level(levels[ret])
+            return Destination(SeedMaxBrightnessView, view_args=dict(
+                parent_initial_scroll=self.parent_initial_scroll, selected_button=ret), skip_current_view=True)
+        return Destination(SettingsMenuView, view_args=dict(
+            selected_attr=SettingsMenuView.BRIGHTNESS_ATTR, initial_scroll=self.parent_initial_scroll))
 
 
 
@@ -356,16 +480,145 @@ class IOTestView(View):
 
 
 
+class BatteryInfoView(View):
+    """ SeedSigner Max v5: live INA219 readings (Settings > Advanced > Hardware > Battery) """
+    def run(self):
+        self.run_screen(settings_screens.BatteryInfoScreen)
+        return Destination(SettingsMenuView, view_args={"visibility": SettingsConstants.VISIBILITY__HARDWARE})
+
+
+
+class TouchRawTestView(View):
+    """
+    SeedSigner Max: diagnostic touch test at boot (hw_profile.TOUCH_RAW_TEST_AT_BOOT),
+    shown once, then the boot calibration (`then_calibration`), or else the main menu
+    (or first the "remove the microSD" warning, if `then_microsd_warning`).
+    """
+    def __init__(self, then_calibration: bool = True, then_microsd_warning: bool = False):
+        super().__init__()
+        self.then_calibration = then_calibration
+        self.then_microsd_warning = then_microsd_warning
+
+
+    def run(self):
+        # No skip_current_view here: this is the first View after boot, so it isn't on
+        # the Controller's back stack yet, and skipping it would pop from an empty stack.
+        # That IndexError is raised outside the Controller's exception handler: the app
+        # blanked the screen and quit (the black screen after "Touch anywhere").
+        self.run_screen(settings_screens.TouchRawTestScreen)
+        if self.then_calibration:
+            return Destination(TouchCalibrationView, view_args={
+                "at_boot": True,
+                "then_microsd_warning": self.then_microsd_warning,
+            })
+        if self.then_microsd_warning:
+            return Destination(RemoveMicroSDWarningView)
+        return Destination(MainMenuView)
+
+
+
+class TouchCalibrationView(View):
+    """
+    SeedSigner Max: calibrate the touch screen for this session.
+
+    SeedSigner is stateless, so the result isn't saved: the screen shows the six values
+    to copy into `hw_profile.TOUCH_CALIBRATION` before building your own image. The new
+    calibration only stays active if "Keep" can be tapped with it.
+
+    `at_boot`: started by the Controller before the first screen (see
+    hw_profile.TOUCH_CALIBRATE_AT_BOOT). With the generic calibration the menus may be
+    impossible to hit, so it repeats until "Keep" is chosen, then goes to the main menu
+    (or first to the "remove the microSD" warning, if `then_microsd_warning`).
+    """
+    def __init__(self, at_boot: bool = False, then_microsd_warning: bool = False):
+        super().__init__()
+        self.at_boot = at_boot
+        self.then_microsd_warning = then_microsd_warning
+
+
+    def _calibrate(self, device) -> bool:
+        """ One calibration round; True if the new calibration was kept """
+        result = self.run_screen(settings_screens.TouchCalibrationScreen)
+        if result is None:
+            # Nobody touched the crosses before the timeout
+            return False
+        calibration, max_error = result
+        previous = device.calibration
+        device.calibration = calibration
+        choice = self.run_screen(
+            settings_screens.TouchCalibrationResultScreen,
+            calibration_values=calibration.as_tuple(),
+            max_error_px=max_error,
+        )
+        if choice != 0:
+            # "Discard", or nothing could be tapped before the timeout
+            device.calibration = previous
+            return False
+        return True
+
+
+    def run(self):
+        from seedsigner.hardware.buttons import HardwareButtons
+        if not self.at_boot:
+            done = Destination(SettingsMenuView, view_args={"visibility": SettingsConstants.VISIBILITY__HARDWARE})
+        elif self.then_microsd_warning:
+            done = Destination(RemoveMicroSDWarningView)
+        else:
+            done = Destination(MainMenuView)
+
+        device = HardwareButtons.get_instance()._get_touch_device()
+        if device is None:
+            return done
+
+        while not self._calibrate(device) and self.at_boot:
+            pass
+
+        return done
+
+
+
 class DonateView(View):
     def run(self):
+        from seedsigner.hardware import hw_profile
+        if hw_profile.is_max_profile():
+            # Seed Max (0032, 0035): the project's BOLT12 offer or Silent Payments address,
+            # on the next screen
+            selected = self.run_screen(settings_screens.SeedMaxDonateScreen)
+            if selected in (0, 1):
+                return Destination(SeedMaxDonateQRView, view_args=dict(kind=("ln", "sp")[selected]))
+            return Destination(SettingsMenuView)
+
         self.run_screen(settings_screens.DonateScreen)
 
         return Destination(SettingsMenuView)
 
 
 
+class SeedMaxDonateQRView(View):
+    """
+    Seed Max (0032, 0035): the donation QR, full size (the screen used for the xpub):
+    `kind` "ln" = the BOLT12 offer, "sp" = the Silent Payments address
+    """
+    def __init__(self, kind: str = "ln"):
+        super().__init__()
+        self.kind = kind if kind in ("ln", "sp") else "ln"
+
+    def run(self):
+        from seedsigner.gui import seedmax
+        from seedsigner.gui.screens.screen import QRDisplayScreen
+        from seedsigner.models.encode_qr import GenericStaticQrEncoder
+
+        self.run_screen(QRDisplayScreen, qr_encoder=GenericStaticQrEncoder(data=seedmax.DONATIONS[self.kind]))
+        return Destination(DonateView, skip_current_view=True)
+
+
+
 class VersionView(View):
     def run(self):
+        from seedsigner.hardware import hw_profile
+        if hw_profile.is_max_profile():
+            return self.run_seedmax()
+
         from seedsigner.helpers.version import Version
 
         version_fork = Version.get_version_fork()
@@ -385,3 +638,31 @@ class VersionView(View):
         )
 
         return Destination(SettingsMenuView)
+
+
+    def run_seedmax(self):
+        """
+        Seed Max (v6): its own version and the SeedSigner release it is a fork of, then
+        the commit and the time of the build when the image's version.json has them. A
+        missing or unreadable version.json never stops this screen: SeedSigner's Version
+        raises in that case, and the Max shows what it knows without it.
+        """
+        from seedsigner.gui import seedmax
+        short_commit_hash = None
+        version_timestamp = None
+        try:
+            from seedsigner.helpers.version import Version
+            short_commit_hash = Version.get_short_commit_hash()
+            version_timestamp = Version.get_version_timestamp()
+        except Exception as e:
+            logger.info(f"Seed Max: no build data for the Version screen: {repr(e)}")
+
+        self.run_screen(
+            settings_screens.VersionScreen,
+            version_name=f"Seed Max {seedmax.SEEDMAX_VERSION}",
+            version_fork=f"SeedSigner {seedmax.BASE_VERSION}",
+            version_timestamp=version_timestamp,
+            short_commit_hash=short_commit_hash,
+        )
+
+        return Destination(SettingsMenuView, view_args=dict(selected_button_option=SettingsMenuView.VERSION))
