@@ -558,7 +558,7 @@ class PSBTMathScreen(ButtonListScreen):
         body_width = self.canvas_width - 2*GUIConstants.EDGE_PADDING
         body_height = self.buttons[0].screen_y - self.top_nav.height - 2*GUIConstants.COMPONENT_PADDING
         ssf = 2  # Super-sampling factor
-        image = Image.new("RGB", (body_width*ssf, body_height*ssf))
+        image = Image.new("RGB", (body_width*ssf, body_height*ssf), GUIConstants.BACKGROUND_COLOR)     # Seed Max (0031): was black
         draw = ImageDraw.Draw(image)
 
         body_font = Fonts.get_font(GUIConstants.get_body_font_name(), (GUIConstants.get_body_font_size())*ssf)
@@ -570,8 +570,8 @@ class PSBTMathScreen(ButtonListScreen):
         cur_y = 0
 
         def render_amount(cur_y, amount_str, info_text, info_text_color=GUIConstants.BODY_FONT_COLOR):
-            secondary_digit_color = "#888"
-            tertiary_digit_color = "#666"
+            secondary_digit_color = "#9AA3C8"     # Seed Max (0031): was #888, on night blue
+            tertiary_digit_color = "#7A84B0"      # Seed Max (0031): was #666
             digit_group_spacing = 2 * ssf
             # secondary_digit_color = GUIConstants.BODY_FONT_COLOR
             # tertiary_digit_color = GUIConstants.BODY_FONT_COLOR
@@ -642,7 +642,7 @@ class PSBTMathScreen(ButtonListScreen):
             f" {self.change_amount}",
             # TRANSLATOR_NOTE: Denonination is inserted (e.g. your "btc change" or "sats change")
             info_text=_("{} change").format(denomination),
-            info_text_color="darkorange"  # super-sampling alters the perceived color
+            info_text_color=GUIConstants.ACCENT_COLOR  # Seed Max (0031): was "darkorange" (super-sampling alters the perceived color)
         )
 
         # Resize to target and sharpen final image
@@ -676,15 +676,29 @@ class PSBTAddressDetailsScreen(ButtonListScreen):
             screen_y=int(GUIConstants.COMPONENT_PADDING/2),
         )
 
-        formatted_address = FormattedAddress(
-            image_draw=draw,
-            canvas=center_img,
-            width=self.canvas_width - 2*GUIConstants.EDGE_PADDING,
-            screen_x=GUIConstants.EDGE_PADDING,
-            screen_y=btc_amount.height + GUIConstants.COMPONENT_PADDING,
-            font_size=24,
-            address=self.address,
-        )
+        from seedsigner.hardware import hw_profile
+        if hw_profile.is_max_profile():
+            # Seed Max (0041): the whole address in groups of 4, as large as fits
+            from seedsigner.gui.components import seedmax_fit_address
+            formatted_address = seedmax_fit_address(
+                image_draw=draw,
+                canvas=center_img,
+                width=self.canvas_width - 2*GUIConstants.EDGE_PADDING,
+                screen_x=GUIConstants.EDGE_PADDING,
+                screen_y=btc_amount.height + GUIConstants.COMPONENT_PADDING,
+                max_height=center_img_height - btc_amount.height - 2*GUIConstants.COMPONENT_PADDING,
+                address=self.address,
+            )
+        else:
+            formatted_address = FormattedAddress(
+                image_draw=draw,
+                canvas=center_img,
+                width=self.canvas_width - 2*GUIConstants.EDGE_PADDING,
+                screen_x=GUIConstants.EDGE_PADDING,
+                screen_y=btc_amount.height + GUIConstants.COMPONENT_PADDING,
+                font_size=24,
+                address=self.address,
+            )
 
         # Render each to the temp img we passed in
         btc_amount.render()
@@ -704,6 +718,15 @@ class PSBTAddressDetailsScreen(ButtonListScreen):
 
 @dataclass
 class PSBTChangeDetailsScreen(ButtonListScreen):
+    # SeedSigner Max: "Skip verification" (multisig change, no descriptor loaded) is the one
+    # choice here that lowers the protection, and it sits right below "Verify": it needs a
+    # hold, so a tap aimed at "Verify" that lands a few pixels low can't skip the check.
+    HOLD_TO_CONFIRM_LABELS = ("Skip verification",)
+
+    def button_requires_hold(self, index: int) -> bool:
+        option = self.button_data[index] if self.button_data and 0 <= index < len(self.button_data) else None
+        return getattr(option, "button_label", None) in self.HOLD_TO_CONFIRM_LABELS or super().button_requires_hold(index)
+
     # How the screen marks the change address
     RENDER_CHANGE_AS__UNDECORATED = 0
     RENDER_CHANGE_AS__WARNING = 1
@@ -761,12 +784,29 @@ class PSBTChangeDetailsScreen(ButtonListScreen):
             screen_y=screen_y,
         ))
 
-        self.components.append(FormattedAddress(
-            screen_y=self.components[-1].screen_y + self.components[-1].height,
-            address=self.address,
-            max_lines=1,
-            font_accent_color=address_font_color,
-        ))
+        from seedsigner.hardware import hw_profile
+        if hw_profile.is_max_profile():
+            # Seed Max (0041): the whole address in groups of 4, never "bc1qt2q...6pelmct";
+            # it leaves room for the "Address verified!" line when there is one
+            from seedsigner.gui.components import seedmax_fit_address
+            address_y = self.components[-1].screen_y + self.components[-1].height + int(GUIConstants.COMPONENT_PADDING/2)
+            # v6: SeedSigner 0.8.8 can show two status lines (verified, distant index)
+            num_status_lines = int(self.render_change_as == self.RENDER_CHANGE_AS__VERIFIED) + int(self.is_address_index_beyond_window)
+            verified_line = num_status_lines * (GUIConstants.get_body_font_size() + GUIConstants.COMPONENT_PADDING)
+            self.components.append(seedmax_fit_address(
+                screen_x=GUIConstants.EDGE_PADDING,
+                width=self.canvas_width - 2*GUIConstants.EDGE_PADDING,
+                screen_y=address_y,
+                max_height=self.buttons[0].screen_y - GUIConstants.COMPONENT_PADDING - verified_line - address_y,
+                address=self.address,
+            ))
+        else:
+            self.components.append(FormattedAddress(
+                screen_y=self.components[-1].screen_y + self.components[-1].height,
+                address=self.address,
+                max_lines=1,
+                font_accent_color=address_font_color,
+            ))
 
         # Each status line below the address is an icon and a short message
         status_lines = []
@@ -804,8 +844,13 @@ class PSBTChangeDetailsScreen(ButtonListScreen):
             # bottom of its box, and each line's icon rises above the top of its own box.
             address = self.components[-1]
             address_bottom = address.screen_y
-            for ((text_x, text_y), text, font_color, font) in address.text_params:
-                address_bottom = max(address_bottom, address.screen_y + text_y + font.getbbox(text)[3])
+            if isinstance(address, FormattedAddress):
+                for ((text_x, text_y), text, font_color, font) in address.text_params:
+                    address_bottom = max(address_bottom, address.screen_y + text_y + font.getbbox(text)[3])
+            else:
+                # Seed Max: the grouped address (SeedMaxGroupedAddress) keeps its own
+                # 3-item text_params; its box already holds every line it draws
+                address_bottom = address.screen_y + address.height
 
             sample_line = IconTextLine(**status_lines[0])
             icon_offset = sample_line.icon.screen_y - sample_line.screen_y
@@ -930,6 +975,9 @@ class PSBTOpReturnScreen(ButtonListScreen):
 
 @dataclass
 class PSBTFinalizeScreen(ButtonListScreen):
+    # SeedSigner Max: irreversible action, the finger must be held (see ButtonListScreen)
+    requires_hold_to_confirm = True
+
     def __post_init__(self):
         # Customize defaults
         self.title = _("Sign Transaction")
@@ -945,7 +993,9 @@ class PSBTFinalizeScreen(ButtonListScreen):
         icon.screen_x = int((self.canvas_width - icon.width)/2)
         self.components.append(icon)
 
+        from seedsigner.hardware import hw_profile
         self.components.append(TextArea(
-            text=_("Click to approve this transaction"),
+            # SeedSigner Max: approving needs the finger held on the button (hold to confirm)
+            text=_("Hold the button to approve this transaction") if hw_profile.is_max_profile() else _("Click to approve this transaction"),
             screen_y=icon.screen_y + icon.height + 2*GUIConstants.COMPONENT_PADDING
         ))
