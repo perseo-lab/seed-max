@@ -3,6 +3,7 @@ import pathlib
 from dataclasses import dataclass
 from typing import Any, List
 
+from seedsigner.hardware import hw_profile
 from seedsigner.helpers.l10n import mark_for_translation as _mft
 
 import logging
@@ -20,6 +21,11 @@ class SettingsConstants:
         (OPTION__ENABLED, _mft("Enabled")),
         (OPTION__DISABLED, _mft("Disabled")),
     ]
+    # Seed Max (0032): Persistent Settings removed. Nothing is ever read from or written to
+    # the microSD as settings.json; the option is hidden and DISABLED is its only value.
+    # The guards are in models/settings.py; True gives back SeedSigner's behaviour.
+    PERSISTENT_SETTINGS_AVAILABLE = False
+
     OPTIONS__ONLY_DISABLED = [
         (OPTION__DISABLED, _mft("Disabled")),
     ]
@@ -232,6 +238,25 @@ class SettingsConstants:
     CAMERA_ROTATION__90 = 90
     CAMERA_ROTATION__180 = 180
     CAMERA_ROTATION__270 = 270
+    # SeedSigner Max: camera capture size for the QR scanner (square frames)
+    ALL_MAX_CAMERA_RESOLUTIONS = [
+        (480, "480 x 480"),
+        (400, "400 x 400"),
+        (320, "320 x 320"),
+    ]
+    # SeedSigner Max: QR scanner zoom (camera ISP crop)
+    ALL_MAX_CAMERA_ZOOMS = [
+        (1, "1x"),
+        (2, "2x"),
+        (3, "3x"),
+    ]
+    # SeedSigner Max: SPI clock for the display's pixel data
+    ALL_MAX_DISPLAY_SPI_MHZ = [
+        (16, "16 MHz"),
+        (24, "24 MHz"),
+        (32, "32 MHz"),
+    ]
+
     ALL_CAMERA_ROTATIONS = [
         (CAMERA_ROTATION__0, _mft("0°")),
         (CAMERA_ROTATION__90, _mft("90°")),
@@ -345,6 +370,9 @@ class SettingsConstants:
     SETTING__SCRIPT_TYPES = "script_types"
     SETTING__XPUB_DETAILS = "xpub_details"
     SETTING__PASSPHRASE = "passphrase"
+    SETTING__MAX_CAMERA_RESOLUTION = "max_camera_resolution"   # SeedSigner Max (tuning)
+    SETTING__MAX_DISPLAY_SPI_MHZ = "max_display_spi_mhz"       # SeedSigner Max (tuning)
+    SETTING__MAX_CAMERA_ZOOM = "max_camera_zoom"               # SeedSigner Max
     SETTING__CAMERA_ROTATION = "camera_rotation"
     SETTING__COMPACT_SEEDQR = "compact_seedqr"
     SETTING__BIP85_CHILD_SEEDS = "bip85_child_seeds"
@@ -363,13 +391,21 @@ class SettingsConstants:
     DISPLAY_CONFIGURATION__ST7789__240x240 = "st7789_240x240"  # default; original Waveshare 1.3" display hat
     DISPLAY_CONFIGURATION__ST7789__320x240 = "st7789_320x240"    # natively portrait dimensions; we apply a 90° rotation
     DISPLAY_CONFIGURATION__ILI9341__320x240 = "ili9341_320x240"  # natively portrait dimensions; we apply a 90° rotation
-    DISPLAY_CONFIGURATION__ILI9486__480x320 = "ili9486_480x320"  # natively portrait dimensions; we apply a 90° rotation
+    DISPLAY_CONFIGURATION__ILI9486__480x320 = "ili9486_480x320"  # SeedSigner Max v5 (Waveshare 3.5" A); driver sets landscape via MADCTL
+    DISPLAY_CONFIGURATION__ST7796__480x320 = "st7796_480x320"    # SeedSigner Max; driver sets landscape via MADCTL
     ALL_DISPLAY_CONFIGURATIONS = [
         (DISPLAY_CONFIGURATION__ST7789__240x240, "st7789 240x240"),
         (DISPLAY_CONFIGURATION__ST7789__320x240, "st7789 320x240"),
         (DISPLAY_CONFIGURATION__ILI9341__320x240, "ili9341 320x240 (beta)"),
-        # (DISPLAY_CONFIGURATION__ILI9486__320x480, "ili9486 480x320"),  # TODO: Enable when ili9486 driver performance is improved
     ]
+    if hw_profile.is_max_profile():
+        # SeedSigner Max: only the panel this image was built for. The other drivers use
+        # pins 18 and 22, which are the D/C and reset lines of the v5 panel: picking one
+        # would leave a black screen until the next boot.
+        if hw_profile.DISPLAY_CONFIGURATION == DISPLAY_CONFIGURATION__ST7796__480x320:
+            ALL_DISPLAY_CONFIGURATIONS = [(DISPLAY_CONFIGURATION__ST7796__480x320, "st7796 480x320")]
+        else:
+            ALL_DISPLAY_CONFIGURATIONS = [(DISPLAY_CONFIGURATION__ILI9486__480x320, "ili9486 480x320")]
 
 
     # Hidden settings
@@ -576,6 +612,11 @@ class SettingsDefinition:
                       abbreviated_name="persistent",
                       display_name=_mft("Persistent settings"),
                       help_text=SettingsConstants.PERSISTENT_SETTINGS__SD_INSERTED__HELP_TEXT,
+                      # Seed Max (0032): hidden, and DISABLED is the only value (SELECT_1: the
+                      # ENABLED_DISABLED type would put ENABLED back in __post_init__)
+                      type=SettingsConstants.TYPE__ENABLED_DISABLED if SettingsConstants.PERSISTENT_SETTINGS_AVAILABLE else SettingsConstants.TYPE__SELECT_1,
+                      visibility=SettingsConstants.VISIBILITY__GENERAL if SettingsConstants.PERSISTENT_SETTINGS_AVAILABLE else SettingsConstants.VISIBILITY__HIDDEN,
+                      selection_options=SettingsConstants.OPTIONS__ENABLED_DISABLED if SettingsConstants.PERSISTENT_SETTINGS_AVAILABLE else SettingsConstants.OPTIONS__ONLY_DISABLED,
                       default_value=SettingsConstants.OPTION__DISABLED),
 
         SettingsEntry(category=SettingsConstants.CATEGORY__SYSTEM,
@@ -654,7 +695,8 @@ class SettingsDefinition:
                       type=SettingsConstants.TYPE__SELECT_1,
                       visibility=SettingsConstants.VISIBILITY__ADVANCED,
                       selection_options=SettingsConstants.ALL_CAMERA_ROTATIONS,
-                      default_value=SettingsConstants.CAMERA_ROTATION__180),
+                      # SeedSigner Max: the camera's mounting is fixed by the build (hw_profile)
+                      default_value=hw_profile.CAMERA_ROTATION if hw_profile.is_max_profile() else SettingsConstants.CAMERA_ROTATION__180),
 
         SettingsEntry(category=SettingsConstants.CATEGORY__FEATURES,
                       attr_name=SettingsConstants.SETTING__COMPACT_SEEDQR,
@@ -728,7 +770,39 @@ class SettingsDefinition:
                       type=SettingsConstants.TYPE__SELECT_1,
                       visibility=SettingsConstants.VISIBILITY__HARDWARE,
                       selection_options=SettingsConstants.ALL_DISPLAY_CONFIGURATIONS,
-                      default_value=SettingsConstants.DISPLAY_CONFIGURATION__ST7789__240x240),
+                      # The hardware profile is baked into the image at build time (see hw_profile.py)
+                      default_value=hw_profile.DISPLAY_CONFIGURATION if hw_profile.is_max_profile() else SettingsConstants.DISPLAY_CONFIGURATION__ST7789__240x240),
+
+        # SeedSigner Max: camera and display tuning, to be measured on the device (the
+        # scan screen shows the preview and decoder frame rates, see hw_profile). Never
+        # persistent on the Max: every boot starts from these defaults, so a display
+        # speed the panel can't take is undone by a restart.
+        SettingsEntry(category=SettingsConstants.CATEGORY__SYSTEM,
+                      attr_name=SettingsConstants.SETTING__MAX_CAMERA_RESOLUTION,
+                      abbreviated_name="max_cam_res",
+                      display_name=_mft("Camera resolution"),
+                      type=SettingsConstants.TYPE__SELECT_1,
+                      visibility=SettingsConstants.VISIBILITY__HARDWARE if hw_profile.is_max_profile() else SettingsConstants.VISIBILITY__HIDDEN,
+                      selection_options=SettingsConstants.ALL_MAX_CAMERA_RESOLUTIONS,
+                      default_value=hw_profile.CAMERA_RESOLUTION),
+
+        SettingsEntry(category=SettingsConstants.CATEGORY__SYSTEM,
+                      attr_name=SettingsConstants.SETTING__MAX_CAMERA_ZOOM,
+                      abbreviated_name="max_cam_zoom",
+                      display_name=_mft("Camera zoom"),
+                      type=SettingsConstants.TYPE__SELECT_1,
+                      visibility=SettingsConstants.VISIBILITY__HARDWARE if hw_profile.is_max_profile() else SettingsConstants.VISIBILITY__HIDDEN,
+                      selection_options=SettingsConstants.ALL_MAX_CAMERA_ZOOMS,
+                      default_value=hw_profile.CAMERA_ZOOM),
+
+        SettingsEntry(category=SettingsConstants.CATEGORY__SYSTEM,
+                      attr_name=SettingsConstants.SETTING__MAX_DISPLAY_SPI_MHZ,
+                      abbreviated_name="max_disp_spi",
+                      display_name=_mft("Display speed"),
+                      type=SettingsConstants.TYPE__SELECT_1,
+                      visibility=SettingsConstants.VISIBILITY__HARDWARE if hw_profile.is_max_profile() else SettingsConstants.VISIBILITY__HIDDEN,
+                      selection_options=SettingsConstants.ALL_MAX_DISPLAY_SPI_MHZ,
+                      default_value=hw_profile.ILI9486_SPI_SPEED_HZ // 1_000_000),
 
         SettingsEntry(category=SettingsConstants.CATEGORY__SYSTEM,
                       attr_name=SettingsConstants.SETTING__DISPLAY_COLOR_INVERTED,
@@ -814,3 +888,75 @@ class SettingsDefinition:
             output["settings_entries"].append(settings_entry.to_dict())
         
         return output
+
+
+
+# ---------------------------------------------------------------------------------------
+# Seed Max (0036): settings fixed on the Max. They are not in any menu
+# (hidden), and nothing can move them off the value below: Settings.set_value() and a
+# SettingsQR leave them where they are (see Settings.set_value and tests/seedmax_identity.py).
+# Values: SeedSigner's defaults, except the microSD notice (off: the card stays in the
+# case), message signing (off: not part of the Max's scope) and the partner logos
+# (off: the Seed Max splash doesn't show them).
+# ---------------------------------------------------------------------------------------
+def _seedmax_locked_settings() -> dict:
+    defaults = {e.attr_name: e.default_value for e in SettingsDefinition.settings_entries}
+    C = SettingsConstants
+    locked = {attr: defaults[attr] for attr in (
+        C.SETTING__XPUB_QR_FORMAT,            # animated (UR) + static
+        C.SETTING__XPUB_DETAILS,              # always shown
+        C.SETTING__PASSPHRASE,                # always offered
+        C.SETTING__PRIVACY_WARNINGS,          # always shown
+        C.SETTING__DIRE_WARNINGS,             # always shown
+        C.SETTING__QR_BRIGHTNESS_TIPS,        # always shown
+        C.SETTING__CAMERA_ROTATION,           # fixed by the build (hw_profile)
+        C.SETTING__DISPLAY_CONFIGURATION,     # the panel this image was built for
+        C.SETTING__MAX_CAMERA_RESOLUTION,
+        C.SETTING__MAX_DISPLAY_SPI_MHZ,
+        C.SETTING__DISPLAY_COLOR_INVERTED,
+    )}
+    locked[C.SETTING__MICROSD_TOAST_TIMER] = C.MICROSD_TOAST_TIMER_DISABLED
+    locked[C.SETTING__MESSAGE_SIGNING] = C.OPTION__DISABLED
+    locked[C.SETTING__PARTNER_LOGOS] = C.OPTION__DISABLED
+    # 0049: no Electrum seeds on the Max. SeedSigner's own switch, off: "Enter Electrum
+    # seed" is in none of its menus (Load a seed, the seed choice of a PSBT, Verify
+    # address, Address explorer)
+    locked[C.SETTING__ELECTRUM_SEEDS] = C.OPTION__DISABLED
+    # 0037: BIP-85 child seeds from Tools (views/seedmax_tools.py) and in the seed options
+    locked[C.SETTING__BIP85_CHILD_SEEDS] = C.OPTION__ENABLED
+    # 0038: the choices are offered where they're used (Export Xpub asks
+    # single sig or multisig, and the script type: Native Segwit, Nested Segwit, Legacy,
+    # Taproot, Custom Derivation; the SeedQR backup asks standard or compact)
+    locked[C.SETTING__SIG_TYPES] = [value for value, _name in C.ALL_SIG_TYPES]
+    locked[C.SETTING__SCRIPT_TYPES] = [value for value, _name in C.ALL_SCRIPT_TYPES]
+    locked[C.SETTING__COMPACT_SEEDQR] = C.OPTION__ENABLED
+    return locked
+
+
+SEEDMAX_LOCKED_SETTINGS = _seedmax_locked_settings()
+
+# Hidden from the menus but not fixed: the camera zoom is changed by the zoom button of the
+# scan screen (0020), which keeps it for the next scan
+# 0038: the QR density is changed on the QR screen itself (and kept for the next QR)
+SEEDMAX_HIDDEN_SETTINGS = (SettingsConstants.SETTING__MAX_CAMERA_ZOOM, SettingsConstants.SETTING__QR_DENSITY)
+
+
+def seedmax_locked_value(attr_name: str):
+    """ (True, value) if `attr_name` is fixed on this device, else (False, None) """
+    if hw_profile.is_max_profile() and attr_name in SEEDMAX_LOCKED_SETTINGS:
+        value = SEEDMAX_LOCKED_SETTINGS[attr_name]
+        return True, (list(value) if isinstance(value, list) else value)
+    return False, None
+
+
+# SeedSigner's own visibility and default of each, for the test suite (tests/conftest.py)
+SEEDSIGNER_UNLOCKED = {e.attr_name: (e.visibility, e.default_value) for e in SettingsDefinition.settings_entries
+                       if e.attr_name in SEEDMAX_LOCKED_SETTINGS or e.attr_name in SEEDMAX_HIDDEN_SETTINGS}
+
+if hw_profile.is_max_profile():
+    for _entry in SettingsDefinition.settings_entries:
+        if _entry.attr_name in SEEDMAX_LOCKED_SETTINGS:
+            _entry.visibility = SettingsConstants.VISIBILITY__HIDDEN
+            _entry.default_value = SEEDMAX_LOCKED_SETTINGS[_entry.attr_name]
+        elif _entry.attr_name in SEEDMAX_HIDDEN_SETTINGS:
+            _entry.visibility = SettingsConstants.VISIBILITY__HIDDEN
