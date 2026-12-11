@@ -108,21 +108,141 @@ class Controller(Singleton):
     settings: Settings = None
 
     # TODO: Refactor these flow-related attrs that survive across multiple Screens.
-    psbt: PSBT = None
+    _psbt: PSBT = None
     psbt_seed: Seed = None
-    psbt_parser: PSBTParser = None
+    _psbt_parser: PSBTParser = None                # Seed Max (v6): see the psbt_parser property
+    _seedmax_psbt_wallet: Descriptor = None        # Seed Max (v6): the wallet in memory that owns the PSBT's inputs, not yet verified
+    _seedmax_change_mismatch: tuple = None         # Seed Max (v6): (parser, change_num) when that wallet does not derive a change output
 
     unverified_address = None
 
     multisig_wallet_descriptor: Descriptor = None
+    seedmax_wallets: list = None                    # Seed Max (0042): multisig wallets in memory (views/seedmax_wallets.py)
 
     image_entropy_preview_frames: list[Image] = None
     image_entropy_final_image: Image = None
 
     address_explorer_data: dict = None
+    seedmax_multisig: dict = None                   # Seed Max (0040): the multisig coordinator's wallet in progress
 
     sign_message_data: dict = None
     # TODO: end refactor section
+
+    @property
+    def psbt(self) -> PSBT:
+        return self._psbt
+
+    @psbt.setter
+    def psbt(self, psbt: PSBT):
+        """
+        Seed Max (0042): a PSBT whose inputs ALL belong to one multisig wallet in memory
+        proposes that wallet for SeedSigner's change check.
+        0043 (cross review): a NEW transaction never inherits a descriptor (or an address
+        to verify) left loaded by an earlier flow, e.g. a wallet's Verify address. Only
+        the same transaction set again (the trimmed PSBT after signing) keeps it.
+        v6 (SeedSigner 0.8.8): the wallet found here is only a candidate. It is used for
+        the change check only after SeedSigner's own verify_multisig_descriptor() has
+        accepted it against this PSBT (see the psbt_parser setter), exactly as a
+        descriptor the user scans.
+        """
+        from seedsigner.hardware import hw_profile
+        previous = self._psbt
+        self._psbt = psbt
+        if psbt is None or not hw_profile.is_max_profile():
+            self._seedmax_psbt_wallet = None
+            return
+        try:
+            same_tx = previous is not None and previous.tx.txid() == psbt.tx.txid()
+        except Exception as e:
+            logger.exception(e)
+            same_tx = False
+        if same_tx:
+            return
+        self.multisig_wallet_descriptor = None
+        self.unverified_address = None
+        self._seedmax_psbt_wallet = None
+        try:
+            from seedsigner.views.seedmax_wallets import wallet_for_psbt
+            self._seedmax_psbt_wallet = wallet_for_psbt(self, psbt)
+        except Exception as e:
+            logger.exception(e)
+
+
+    @property
+    def psbt_parser(self) -> PSBTParser:
+        return self._psbt_parser
+
+    @psbt_parser.setter
+    def psbt_parser(self, psbt_parser: PSBTParser):
+        """
+        Seed Max (v6, SeedSigner 0.8.8): when the parser of a multisig PSBT is ready and a
+        wallet in memory owns the PSBT's inputs, that wallet's descriptor goes through
+        SeedSigner's own PSBTParser.verify_multisig_descriptor(): supported form, inputs,
+        then every change output. Only if it passes it is loaded, and the parser records
+        it as verified. If it is refused nothing is loaded: SeedSigner asks for the
+        descriptor as it always does. One refusal is not left at that: the wallet derives
+        the inputs but NOT a change output. A scanned descriptor ends there with
+        SeedSigner's "Address Verification Failed" and the transaction is discarded; the
+        wallet in memory does the same (the Controller's loop shows that view next).
+        """
+        self._psbt_parser = psbt_parser
+        self._seedmax_change_mismatch = None
+        descriptor = self._seedmax_psbt_wallet
+        if psbt_parser is None or descriptor is None:
+            return
+        from seedsigner.hardware import hw_profile
+        if not hw_profile.is_max_profile():
+            return
+        try:
+            if psbt_parser.psbt is not self._psbt or not psbt_parser.is_multisig \
+                    or psbt_parser.verified_multisig_descriptor is not None:
+                return
+            from seedsigner.models.psbt_parser import PSBTChangeDescriptorMismatchError
+            try:
+                psbt_parser.verify_multisig_descriptor(descriptor)
+            except PSBTChangeDescriptorMismatchError as e:
+                logger.info(f"Seed Max: the wallet in memory does not derive change output {e.change_num}")
+                self._seedmax_change_mismatch = (psbt_parser, e.change_num)
+                if self.multisig_wallet_descriptor is descriptor:
+                    self.multisig_wallet_descriptor = None
+                return
+            if psbt_parser.verified_multisig_descriptor is descriptor:
+                self.multisig_wallet_descriptor = descriptor
+        except Exception as e:
+            logger.info(f"Seed Max: wallet in memory not accepted for this PSBT: {repr(e)}")
+            try:
+                psbt_parser.verified_multisig_descriptor = None
+            except Exception:
+                pass
+            if self.multisig_wallet_descriptor is descriptor:
+                self.multisig_wallet_descriptor = None
+
+
+    def seedmax_remember_wallet(self, descriptor: Descriptor, next_destination: "Destination" = None):
+        """
+        Seed Max (0042): keep an accepted multisig descriptor among the wallets in memory.
+        0045: if it is new and two of its keys share one BIP-85 backup, it is not kept
+        here: the warning returned (to show before `next_destination`) lets the user keep
+        it or not, and the flow goes on either way. Else None.
+        """
+        from seedsigner.hardware import hw_profile
+        if not hw_profile.is_max_profile():
+            return None
+        from seedsigner.views.seedmax_wallets import remember, same_backup_notice
+        if next_destination is not None:
+            try:
+                notice = same_backup_notice(self, descriptor, next_destination)
+            except Exception as e:
+                # the check failed: don't keep the wallet silently (third review)
+                logger.exception(e)
+                return None
+            if notice is not None:
+                return notice           # the warning decides whether the wallet is kept
+        try:
+            remember(self, descriptor)
+        except Exception as e:
+            logger.exception(e)
+        return None
 
     # Destination placeholder for when we need to jump out to a side flow but intend to
     # return navigation to the main flow (e.g. PSBT flow, load multisig descriptor,
@@ -189,6 +309,14 @@ class Controller(Singleton):
 
         # Configure the Renderer
         Renderer.configure_instance()
+
+        # SeedSigner Max: the display and the touch controller claim their GPIO pins first;
+        # the battery monitor then bit-bangs I2C on GPIO 2/3 from its own thread, and
+        # RPi.GPIO's pin setup is a read-modify-write of shared registers
+        from seedsigner.hardware.buttons import HardwareButtons
+        HardwareButtons.get_instance()._get_touch_device()
+        from seedsigner.hardware.power import BatteryMonitor
+        BatteryMonitor.get_instance().start_monitoring()
 
         controller.back_stack = BackStack()
 
@@ -279,10 +407,36 @@ class Controller(Singleton):
             else:
                 next_destination = Destination(MainMenuView)
             
+            # SeedSigner Max: calibrate the touch screen before anything else can ask for a
+            # tap, while the image doesn't carry this panel's calibration yet (see
+            # hw_profile.py). The "remove the microSD" warning, if set to stay on screen,
+            # comes right after the calibration; its 5-second toast is skipped, so that it
+            # can't cover the calibration crosses. The diagnostic touch test, if enabled,
+            # comes before the calibration.
+            from seedsigner.hardware import hw_profile
+            boot_calibration = not initial_destination and hw_profile.is_max_profile() and hw_profile.TOUCH_CALIBRATE_AT_BOOT
+            boot_touch_test = not initial_destination and hw_profile.is_max_profile() and hw_profile.TOUCH_RAW_TEST_AT_BOOT
+            microsd_toast_timer = self.settings.get_value(SettingsConstants.SETTING__MICROSD_TOAST_TIMER)
+
+            if boot_calibration or boot_touch_test:
+                then_microsd_warning = microsd_toast_timer == SettingsConstants.MICROSD_TOAST_TIMER_FOREVER
+                if boot_touch_test:
+                    from seedsigner.views.settings_views import TouchRawTestView
+                    next_destination = Destination(TouchRawTestView, view_args={
+                        "then_calibration": boot_calibration,
+                        "then_microsd_warning": then_microsd_warning,
+                    })
+                else:
+                    from seedsigner.views.settings_views import TouchCalibrationView
+                    next_destination = Destination(TouchCalibrationView, view_args={
+                        "at_boot": True,
+                        "then_microsd_warning": then_microsd_warning,
+                    })
+
             # Set up our one-time toast notification tip to remove the SD card
-            if self.settings.get_value(SettingsConstants.SETTING__MICROSD_TOAST_TIMER) == SettingsConstants.MICROSD_TOAST_TIMER_FIVE_SECONDS:
+            elif microsd_toast_timer == SettingsConstants.MICROSD_TOAST_TIMER_FIVE_SECONDS:
                 self.activate_toast(RemoveSDCardToastManagerThread())
-            elif self.settings.get_value(SettingsConstants.SETTING__MICROSD_TOAST_TIMER) == SettingsConstants.MICROSD_TOAST_TIMER_FOREVER:
+            elif microsd_toast_timer == SettingsConstants.MICROSD_TOAST_TIMER_FOREVER:
                 next_destination = Destination(RemoveMicroSDWarningView)
 
             while True:
@@ -302,6 +456,8 @@ class Controller(Singleton):
                     self.psbt = None
                     self.psbt_parser = None
                     self.psbt_seed = None
+                    self.seedmax_word_jump = None    # Seed Max (0034): no word jump survives Home
+                    self.seedmax_multisig = None     # Seed Max (0040): no multisig wallet in progress survives Home
                     self.sign_message_data = None
                     self.image_entropy_preview_frames = None
                     self.image_entropy_final_image = None
@@ -311,7 +467,24 @@ class Controller(Singleton):
                 try:
                     # Instantiate the View class and run it
                     logger.info(f"Executing {next_destination}")
+                    ran_view_cls = next_destination.View_cls
                     next_destination = next_destination.run()
+                    if self._seedmax_change_mismatch is not None:
+                        # Seed Max (v6): the wallet in memory owns the inputs but does not
+                        # derive a change output: SeedSigner's own failure view, as for a
+                        # scanned descriptor
+                        mismatch, self._seedmax_change_mismatch = self._seedmax_change_mismatch, None
+                        if mismatch[0] is self._psbt_parser and self._psbt_parser is not None:
+                            from seedsigner.views.seedmax_wallets import change_mismatch_destination
+                            next_destination = change_mismatch_destination(mismatch[0], mismatch[1])
+                    if ran_view_cls is not None and ran_view_cls.__name__ == "MultisigWalletDescriptorView" \
+                            and self.multisig_wallet_descriptor is not None:
+                        # Seed Max (0042): the user accepted the descriptor (anything but Back,
+                        # which unloads it): it becomes a wallet in memory
+                        notice = self.seedmax_remember_wallet(self.multisig_wallet_descriptor, next_destination)
+                        if notice is not None:
+                            # Seed Max (0045): two keys of one BIP-85 backup: warn, then go on
+                            next_destination = notice
 
                 except StopFlowBasedTest:
                     # This is a special exception that is only raised by the test suite
@@ -440,6 +613,7 @@ class Controller(Singleton):
         """
         from seedsigner.views.view import UnhandledExceptionView
         logger.exception(e)
+        self.seedmax_word_jump = None    # Seed Max (0034): no word jump survives an error
 
         # The final exception output line is:
         # "foo.bar.ExceptionType: The exception message"
