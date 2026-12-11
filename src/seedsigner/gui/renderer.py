@@ -1,7 +1,7 @@
 from PIL import Image, ImageDraw
 from threading import Lock
 
-from seedsigner.hardware.displays.display_driver import ALL_DISPLAY_TYPES, DISPLAY_TYPE__ILI9341, DISPLAY_TYPE__ILI9486, DISPLAY_TYPE__ST7789, DisplayDriverFactory
+from seedsigner.hardware.displays.display_driver import ALL_DISPLAY_TYPES, DISPLAY_TYPE__ILI9341, DISPLAY_TYPE__ILI9486, DISPLAY_TYPE__ST7789, DISPLAY_TYPE__ST7796, DisplayDriverFactory
 from seedsigner.models.settings import Settings
 from seedsigner.models.settings_definition import SettingsConstants
 from seedsigner.models.singleton import ConfigurableSingleton
@@ -38,6 +38,12 @@ class Renderer(ConfigurableSingleton):
         self.lock.acquire()
 
         display_config = Settings.get_instance().get_value(SettingsConstants.SETTING__DISPLAY_CONFIGURATION, default_if_none=True)
+
+        # SeedSigner Max: the panel is fixed by the image (see hw_profile.py). A different
+        # value can still arrive from Persistent Settings or a SettingsQR; ignore it.
+        from seedsigner.hardware import hw_profile
+        if hw_profile.is_max_profile() and display_config != hw_profile.DISPLAY_CONFIGURATION:
+            display_config = hw_profile.DISPLAY_CONFIGURATION
         self.display_type = display_config.split("_")[0]
         if self.display_type not in ALL_DISPLAY_TYPES:
             raise Exception(f"Invalid display type: {self.display_type}")
@@ -53,11 +59,12 @@ class Renderer(ConfigurableSingleton):
         if Settings.get_instance().get_value(SettingsConstants.SETTING__DISPLAY_COLOR_INVERTED, default_if_none=True) == SettingsConstants.OPTION__ENABLED:
             self.disp.invert()
 
-        if self.display_type == DISPLAY_TYPE__ST7789:
+        if self.display_type in [DISPLAY_TYPE__ST7789, DISPLAY_TYPE__ST7796, DISPLAY_TYPE__ILI9486]:
+            # The ST7796 and ILI9486 drivers already expose a landscape 480x320 surface
             self.canvas_width = self.disp.width
             self.canvas_height = self.disp.height
 
-        elif self.display_type in [DISPLAY_TYPE__ILI9341, DISPLAY_TYPE__ILI9486]:
+        elif self.display_type in [DISPLAY_TYPE__ILI9341]:
             # Swap for the natively portrait-oriented displays
             self.canvas_width = self.disp.height
             self.canvas_height = self.disp.width
@@ -84,6 +91,21 @@ class Renderer(ConfigurableSingleton):
             self.canvas.paste(image)
 
         self.disp.show_image(self.canvas, 0, 0)
+
+
+    def show_rows(self, y1: int, y2: int):
+        """
+        SeedSigner Max (0027): send only canvas rows y1..y2 (inclusive, full width) to the
+        display, if its driver can; the whole frame otherwise. The hold-to-confirm bar uses
+        it so the touch panel is left unread for ~15 ms instead of a full frame (~100 ms).
+        """
+        show = getattr(self.disp, "show_rows", None)
+        y1 = max(0, int(y1))
+        y2 = min(self.canvas_height - 1, int(y2))
+        if show is None or y2 < y1:
+            self.disp.show_image(self.canvas, 0, 0)
+            return
+        show(self.canvas, y1, y2)
 
 
     def show_image_pan(self, image, start_x, start_y, end_x, end_y, rate, alpha_overlay=None):
