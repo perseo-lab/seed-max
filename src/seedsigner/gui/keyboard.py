@@ -150,10 +150,10 @@ class Keyboard:
                     font = self.keyboard.icon_key_font
                     text_height = self.keyboard.icon_key_height
 
-            outline_color = "#333"
+            outline_color = GUIConstants.BUTTON_OUTLINE_COLOR     # Seed Max (0031): was "#333"
             if not self.is_active:
                 rect_color = self.keyboard.deactivated_background_color
-                font_color = "#333"  # Show the letter but render as gray
+                font_color = GUIConstants.INACTIVE_COLOR  # Show the letter but render as gray (Seed Max (0031): was "#333")
                 outline_color = self.keyboard.deactivated_background_color
 
                 if self.is_selected:
@@ -164,7 +164,7 @@ class Keyboard:
                 font_color = "black"
             else:
                 if self.is_additional_key:
-                    rect_color = "#000"
+                    rect_color = GUIConstants.BACKGROUND_COLOR    # Seed Max (0031): was "#000"
                     font_color = "#999"
                 else:
                     rect_color = self.keyboard.background_color
@@ -328,7 +328,7 @@ class Keyboard:
             Does NOT call self.renderer.show_image to avoid multiple calls on the same screen.
         """
         # Start with a clear screen
-        self.draw.rectangle(self.rect, outline=0, fill=0)
+        self.draw.rectangle(self.rect, outline=GUIConstants.BACKGROUND_COLOR, fill=GUIConstants.BACKGROUND_COLOR)     # Seed Max (0031): was black
 
         for i, row_keys in enumerate(self.keys):
             for j, key in enumerate(row_keys):
@@ -514,6 +514,47 @@ class Keyboard:
         raise Exception(f"""`selected_letter` "{selected_letter}" not found in keyboard""")
 
 
+    def key_rect(self, key) -> tuple[int, int, int, int]:
+        """ SeedSigner Max: on-screen (x1, y1, x2, y2) of `key`, as drawn by `render_key()` """
+        return (
+            key.screen_x,
+            key.screen_y,
+            key.screen_x + self.key_width * key.size - 1,
+            key.screen_y + self.key_height,
+        )
+
+
+    def key_at(self, x: int, y: int):
+        """
+        SeedSigner Max: the key under a touch at (x, y), or None. The 2 px gaps between
+        keys belong half to each neighbor, so there is no dead spot between them.
+        """
+        half_gap_x = int(self.x_gap / 2) + 1
+        half_gap_y = int(self.y_gap / 2) + 1
+        for row_keys in self.keys:
+            for key in row_keys:
+                x1, y1, x2, y2 = self.key_rect(key)
+                if x1 - half_gap_x <= x <= x2 + half_gap_x and y1 - half_gap_y <= y <= y2 + half_gap_y:
+                    return key
+        return None
+
+
+    def select_key(self, key):
+        """
+        SeedSigner Max: make `key` the selected key and redraw both keys, as a joystick
+        move onto it would. `selected_key` uses the same indices as `get_key_at()` (on
+        the bottom row, the effective position that counts wide keys by their size).
+        """
+        cur_key = self.get_selected_key()
+        if cur_key is not None and cur_key is not key:
+            cur_key.is_selected = False
+            cur_key.render_key()
+        self.selected_key["x"] = key.index_x
+        self.selected_key["y"] = key.index_y
+        key.is_selected = True
+        key.render_key()
+
+
     def set_selected_key_indices(self, x, y):
         # De-select the current selected_key
         self.get_selected_key().is_selected = False
@@ -573,7 +614,7 @@ class TextEntryDisplay(TextEntryDisplayConstants):
             self.cur_text = cur_text
 
         # Start by rendering to a new Image that we'll composite in at the end
-        image = Image.new("RGB", (self.width + 1, self.height + 1), "black")
+        image = Image.new("RGB", (self.width + 1, self.height + 1), GUIConstants.BACKGROUND_COLOR)
         draw = ImageDraw.Draw(image)
 
         draw.rounded_rectangle((0, 0, self.width, self.height), fill=self.background_color, radius=4)
@@ -664,3 +705,100 @@ class TextEntryDisplay(TextEntryDisplayConstants):
         # Paste the display onto the main canvas
         self.canvas.paste(image, (self.rect[0], self.rect[1]))
 
+
+
+
+@dataclass
+class MultiLineTextEntryDisplay(TextEntryDisplay):
+    """
+    SeedSigner Max: the passphrase field on several lines, so a long passphrase can be
+    read without scrolling sideways.
+
+    The font is fixed-width, so the text is cut into lines of `chars_per_line`
+    characters exactly (by character, not by word: a passphrase is not prose, and word
+    wrap would hide spaces at the line ends). Every space is drawn as a dim middle dot,
+    so a space at the start or end of a line, or two in a row, can still be seen and
+    counted. If the text needs more than `num_lines` lines, the lines scroll vertically
+    to keep the cursor visible. Bar cursor only.
+    """
+    num_lines: int = 3
+    space_color: str = "#777"
+    SPACE_MARK = "·"
+    LINE_GAP = 4
+
+    def __post_init__(self):
+        super().__post_init__()
+        left, top, right, bottom = self.font.getbbox("X", anchor="ls")
+        self.char_width = int(self.font.getlength("X"))
+        self.ascent = -top
+        self.line_height = self.ascent + self.LINE_GAP + 4
+        self.chars_per_line = max(1, int((self.width - 2 * GUIConstants.COMPONENT_PADDING) / self.char_width))
+        self.first_line = 0
+        self.cursor_position = None    # last cursor drawn; None = after the last character
+
+
+    @classmethod
+    def height_for(cls, font_name: str, font_size: int, num_lines: int) -> int:
+        """ Pixel height of a field with `num_lines` lines of this font """
+        font = Fonts.get_font(font_name, font_size)
+        left, top, right, bottom = font.getbbox("X", anchor="ls")
+        return num_lines * (-top + cls.LINE_GAP + 4) + cls.LINE_GAP + 2
+
+
+    def cursor_line_col(self, cursor_position: int) -> tuple[int, int]:
+        """ (line, column) of the cursor: before character `cursor_position` """
+        return divmod(cursor_position, self.chars_per_line)
+
+
+    def render(self, cur_text=None, cursor_position=None):
+        if cur_text is not None:
+            self.cur_text = cur_text
+        text = self.cur_text or ""
+        if cursor_position is None:
+            # A plain redraw (e.g. after switching keyboards) keeps the cursor where it was
+            cursor_position = self.cursor_position if self.cursor_position is not None else len(text)
+        cursor_position = min(max(cursor_position, 0), len(text))
+        self.cursor_position = cursor_position
+
+        n = self.chars_per_line
+        lines = [text[i:i + n] for i in range(0, len(text), n)] or [""]
+        cursor_line, cursor_col = self.cursor_line_col(cursor_position)
+
+        # Keep the cursor line in view, moving the window as little as possible
+        if cursor_line < self.first_line:
+            self.first_line = cursor_line
+        elif cursor_line >= self.first_line + self.num_lines:
+            self.first_line = cursor_line - self.num_lines + 1
+        last_needed = max(len(lines), cursor_line + 1)
+        self.first_line = max(0, min(self.first_line, last_needed - self.num_lines))
+
+        image = Image.new("RGB", (self.width + 1, self.height + 1), GUIConstants.BACKGROUND_COLOR)
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle((0, 0, self.width, self.height), fill=self.background_color, radius=4)
+
+        x0 = GUIConstants.COMPONENT_PADDING
+        for row in range(self.num_lines):
+            index = self.first_line + row
+            baseline = self.LINE_GAP + 2 + row * self.line_height + self.ascent
+            if index < len(lines):
+                for col, char in enumerate(lines[index]):
+                    x = x0 + col * self.char_width
+                    if char == " ":
+                        draw.text((x, baseline), self.SPACE_MARK, fill=self.space_color, font=self.font, anchor="ls")
+                    else:
+                        draw.text((x, baseline), char, fill=self.accent_color, font=self.font, anchor="ls")
+            if index == cursor_line:
+                cx = x0 + cursor_col * self.char_width - 1
+                top_y = baseline - self.ascent - 2
+                bottom_y = baseline + 4
+                draw.line((cx, top_y, cx, bottom_y), fill="#ccc", width=2)
+
+        # More text above / below the visible lines: small marks in the right padding
+        # (never over the last character of a line)
+        w = self.width
+        if self.first_line > 0:
+            draw.polygon([(w - 4, 3), (w - 1, 8), (w - 7, 8)], fill="#ccc")
+        if self.first_line + self.num_lines < len(lines):
+            draw.polygon([(w - 4, self.height - 3), (w - 1, self.height - 8), (w - 7, self.height - 8)], fill="#ccc")
+
+        self.canvas.paste(image, (self.rect[0], self.rect[1]))

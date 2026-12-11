@@ -13,6 +13,7 @@ from seedsigner.gui.components import (GUIConstants,
     SeedSignerIconConstants, TopNav, TextArea, load_image)
 from seedsigner.gui.keyboard import Keyboard, TextEntryDisplay
 from seedsigner.hardware.buttons import HardwareButtonsConstants, HardwareButtons
+from seedsigner.hardware.touch import TouchEvent, rect_contains
 from seedsigner.models.encode_qr import BaseQrEncoder
 from seedsigner.models.settings import SettingsConstants
 from seedsigner.models.threads import BaseThread, ThreadsafeCounter
@@ -24,6 +25,12 @@ logger = logging.getLogger(__name__)
 #   screens with buttons.
 RET_CODE__BACK_BUTTON = 1000
 RET_CODE__POWER_BUTTON = 1001
+
+
+def component_rect(component) -> tuple[int, int, int, int]:
+    """ SeedSigner Max: on-screen (x1, y1, x2, y2) of a component, scroll included """
+    top = component.screen_y - getattr(component, "scroll_y", 0)
+    return (component.screen_x, top, component.screen_x + component.width, top + component.height)
 
 
 
@@ -57,11 +64,29 @@ class BaseScreen(BaseComponent):
         return threads
 
 
+    def handle_touch(self, event: TouchEvent):
+        """
+        SeedSigner Max: translate a touch into one of the key codes this screen's own
+        `_run()` loop already understands, or None to ignore it.
+
+        Called by HardwareButtons from inside `wait_for()` / `check_for_low()`, so the
+        screens keep their navigation logic unchanged: a tap on a button selects it (and
+        redraws it highlighted, for feedback) and answers KEY_PRESS, exactly what the
+        joystick would have done in two steps. Never called with the Renderer lock held.
+        """
+        return None
+
+
     def display(self) -> Any:
         try:
+            # SeedSigner Max: route the touch screen to this screen, start the input guard
+            self.hw_inputs.begin_screen(touch_handler=self.handle_touch)
+
             with self.renderer.lock:
                 self._render()
                 self.renderer.show_image()
+            # SeedSigner Max: the guard's 400 ms count from the moment the frame is visible
+            self.hw_inputs.mark_screen_shown()
 
             for t in self.get_threads():
                 if not t.is_alive():
@@ -87,7 +112,7 @@ class BaseScreen(BaseComponent):
         # Clear the whole canvas
         self.image_draw.rectangle(
             (0, 0, self.canvas_width, self.canvas_height),
-            fill=0,
+            fill=GUIConstants.BACKGROUND_COLOR,     # Seed Max (0031): was black
         )
 
 
@@ -155,8 +180,8 @@ class LoadingScreenThread(BaseThread):
         )
         position = 0
         arc_sweep = 45
-        arc_color = "#ff9416"
-        arc_trailing_color = "#80490b"
+        arc_color = GUIConstants.ACCENT_COLOR    # Seed Max (0031): was SeedSigner orange
+        arc_trailing_color = "#1E6E78"
 
         # Need to flush the screen
         with renderer.lock:
@@ -212,6 +237,7 @@ class BaseTopNavScreen(BaseScreen):
     title_font_size: int = GUIConstants.get_top_nav_title_font_size()
     show_back_button: bool = True
     show_power_button: bool = False
+    top_nav_brand: bool = False     # Seed Max (0031): "SEED MAX" instead of the title
 
     def __post_init__(self):
         super().__post_init__()
@@ -224,10 +250,38 @@ class BaseTopNavScreen(BaseScreen):
             height=GUIConstants.TOP_NAV_HEIGHT,
             show_back_button=self.show_back_button,
             show_power_button=self.show_power_button,
+            brand=self.top_nav_brand,
         )
         self.is_input_in_top_nav = False
 
         self.components.append(self.top_nav)
+
+
+    # SeedSigner Max: the back and power buttons are 32 px icons (~5.6 mm); their touch
+    # zones span the whole top nav height and 80 px (~14 mm) from the screen edge.
+    TOP_NAV_TOUCH_WIDTH = 80
+
+    def is_back_touch(self, x: int, y: int) -> bool:
+        return self.top_nav.show_back_button and y <= self.top_nav.height and x <= self.TOP_NAV_TOUCH_WIDTH
+
+
+    def is_power_touch(self, x: int, y: int) -> bool:
+        return self.top_nav.show_power_button and y <= self.top_nav.height and x >= self.canvas_width - self.TOP_NAV_TOUCH_WIDTH
+
+
+    def touch_top_nav(self, event: TouchEvent):
+        """ KEY_PRESS with the top nav selected, if `event` is a tap on back or power """
+        if not event.is_tap or not (self.is_back_touch(event.x, event.y) or self.is_power_touch(event.x, event.y)):
+            return None
+        with self.renderer.lock:
+            self.top_nav.is_selected = True
+            self.top_nav.render_buttons()
+            self.renderer.show_image()
+        return HardwareButtonsConstants.KEY_PRESS
+
+
+    def handle_touch(self, event: TouchEvent):
+        return self.touch_top_nav(event)
 
 
     def _run(self):
@@ -310,6 +364,11 @@ class ButtonListScreen(BaseTopNavScreen):
     Button_cls = Button
     checked_buttons: List[int] = None
 
+    # SeedSigner Max: irreversible actions (sign, export) need the finger held on the
+    # button for a second, not a tap. Plain class attribute, not a dataclass field:
+    # subclasses opt in by overriding it.
+    requires_hold_to_confirm = False
+
     # Enables returning w/buttons rendered at the same place; default behavior will
     # ensure the screen is at least scrolled to reveal the `selected_button`.
     scroll_y_initial_offset: int = None
@@ -389,13 +448,13 @@ class ButtonListScreen(BaseTopNavScreen):
 
         if self.has_scroll_arrows:
             self.arrow_half_width = 10
-            self.up_arrow_img = Image.new("RGBA", size=(2 * self.arrow_half_width, 8), color="black")
+            self.up_arrow_img = Image.new("RGBA", size=(2 * self.arrow_half_width, 8), color=GUIConstants.BACKGROUND_COLOR)
             self.up_arrow_img_y = self.top_nav.height - 12
             arrow_draw = ImageDraw.Draw(self.up_arrow_img)
             arrow_draw.line((self.arrow_half_width, 1, 0, 7), fill=GUIConstants.BUTTON_FONT_COLOR)
             arrow_draw.line((self.arrow_half_width, 1, 2 * self.arrow_half_width, 7), fill=GUIConstants.BUTTON_FONT_COLOR)
 
-            self.down_arrow_img = Image.new("RGBA", size=(2 * self.arrow_half_width, 8), color="black")
+            self.down_arrow_img = Image.new("RGBA", size=(2 * self.arrow_half_width, 8), color=GUIConstants.BACKGROUND_COLOR)
             self.down_arrow_img_y = self.canvas_height - 16 + 2
             arrow_draw = ImageDraw.Draw(self.down_arrow_img)
             center_x = int(self.canvas_width / 2)
@@ -458,7 +517,7 @@ class ButtonListScreen(BaseTopNavScreen):
                 int(self.canvas_width / 2) - self.arrow_half_width, self.up_arrow_img_y,
                 int(self.canvas_width / 2) + self.arrow_half_width, self.up_arrow_img_y + self.up_arrow_img.height
             ),
-            fill="black"
+            fill=GUIConstants.BACKGROUND_COLOR
         )
 
     def _hide_down_arrow(self):
@@ -467,11 +526,192 @@ class ButtonListScreen(BaseTopNavScreen):
                 int(self.canvas_width / 2) - self.arrow_half_width, self.down_arrow_img_y,
                 int(self.canvas_width / 2) + self.arrow_half_width, self.down_arrow_img_y + self.down_arrow_img.height
             ),
-            fill="black"
+            fill=GUIConstants.BACKGROUND_COLOR
         )
 
 
+    # -----------------------------------------------------------------------------------
+    # SeedSigner Max: touch
+    # -----------------------------------------------------------------------------------
+    def _is_button_visible(self, button: Button) -> bool:
+        if not self.has_scroll_arrows:
+            return True
+        # Same rule as `_render_visible_buttons()`
+        position_y = button.screen_y - button.scroll_y
+        return position_y >= self.top_nav.height and position_y < self.down_arrow_img_y
+
+
+    def button_index_at(self, x: int, y: int) -> int | None:
+        """ The visible button under (x, y); the gaps between buttons count as half each """
+        margin = int(GUIConstants.LIST_ITEM_PADDING / 2) + 1
+        for i, button in enumerate(self.buttons):
+            if self._is_button_visible(button) and rect_contains(component_rect(button), x, y, margin=margin):
+                return i
+        return None
+
+
+    def touch_select_button(self, index: int):
+        """ Move the selection to button `index` and draw it highlighted """
+        with self.renderer.lock:
+            if self.top_nav.is_selected:
+                self.top_nav.is_selected = False
+                self.top_nav.render_buttons()
+            if index != self.selected_button:
+                self.buttons[self.selected_button].is_selected = False
+                if self._is_button_visible(self.buttons[self.selected_button]):
+                    self.buttons[self.selected_button].render()
+                self.selected_button = index
+            self.buttons[index].is_selected = True
+            self.buttons[index].render()
+            self.renderer.show_image()
+
+
+    def touch_scroll(self, rows: int):
+        """
+        Scroll a long list by `rows` (positive: reveal the items below) without moving
+        the selection, which a touch user doesn't need.
+        """
+        if not self.has_scroll_arrows:
+            return
+        step = GUIConstants.BUTTON_HEIGHT + GUIConstants.LIST_ITEM_PADDING
+        last = self.buttons[-1]
+        overflow = last.screen_y + last.height - self.down_arrow_img_y
+        max_scroll = math.ceil(max(0, overflow) / step) * step
+        cur_scroll = self.buttons[0].scroll_y
+        # Never jump: if the list was opened scrolled further than that, it may stay there
+        upper_limit = max(max_scroll, cur_scroll)
+        new_scroll = min(max(cur_scroll + rows * step, 0), upper_limit)
+        if new_scroll == cur_scroll:
+            return
+        with self.renderer.lock:
+            for button in self.buttons:
+                button.scroll_y = new_scroll
+            self.image_draw.rectangle((0, self.top_nav.height, self.canvas_width, self.canvas_height), fill=GUIConstants.BACKGROUND_COLOR)
+            self._render_visible_buttons()
+            self.renderer.show_image()
+
+
+    def _render_hold_progress(self, progress: float | None):
+        """
+        Draw the hold-to-confirm bar along the bottom of the selected button (`progress`
+        0.0-1.0), or restore the button when the finger is lifted early.
+        """
+        button = self.buttons[self.selected_button]
+        if progress is not None and progress < 1.0:
+            # 0027: the touch panel isn't read while this runs, so a progress step never
+            # waits for a display busy with something else (e.g. the warning edges
+            # animation): it is simply skipped, the next one comes 100 ms later
+            if not self.renderer.lock.acquire(timeout=0.005):
+                return
+        else:
+            self.renderer.lock.acquire()
+        try:
+            button.render()
+            x1, y1, x2, y2 = component_rect(button)
+            if progress is not None:
+                # Seed Max (0031): night blue on the cyan of the selected button (was green
+                # on orange; green on cyan is hard to see)
+                bar_height = 6
+                self.image_draw.rounded_rectangle(
+                    (x1, y2 - bar_height, x1 + max(int((x2 - x1) * progress), 2 * bar_height), y2),
+                    radius=3,
+                    fill=GUIConstants.HOLD_BAR_COLOR,
+                )
+            # Only the button's rows (0027): the touch panel isn't read while they're sent
+            self.renderer.show_rows(y1, y2)
+        finally:
+            self.renderer.lock.release()
+
+
+    def _show_hold_hint(self):
+        """ A tap where a hold is needed: say so, the way a phone would """
+        try:
+            from seedsigner.controller import Controller
+            from seedsigner.gui.toast import InfoToast
+            hint = InfoToast(_("Hold to confirm"), duration=2)
+            # The hint covers the very button it asks the user to hold: let that press through
+            hint.toast.blocks_touches = False
+            Controller.get_instance().activate_toast(hint)
+        except Exception as e:
+            logger.info(f"Hold hint not shown: {e}")
+
+
+    def button_requires_hold(self, index: int) -> bool:
+        """ True if button `index` needs a hold instead of a tap (see `requires_hold_to_confirm`) """
+        return self.requires_hold_to_confirm
+
+
+    def hold_rect(self, index: int) -> tuple[int, int, int, int]:
+        """
+        SeedSigner Max (0027): where the finger may stay while holding button `index`: the
+        button grown by HardwareButtons.HOLD_MARGIN_PX, but never into another visible
+        button. Without the clip a hold that landed on "Skip verification" kept counting
+        with the finger resting on the bottom of "Verify", right above it.
+        """
+        margin = self.hw_inputs.HOLD_MARGIN_PX
+        # A neighbor owns its tap zone too (button_index_at): the gap between two buttons
+        # belongs to whichever a tap there would choose, for holds as for taps
+        tap_margin = int(GUIConstants.LIST_ITEM_PADDING / 2) + 1
+        x1, y1, x2, y2 = component_rect(self.buttons[index])
+        hx1, hy1, hx2, hy2 = x1 - margin, y1 - margin, x2 + margin, y2 + margin
+        for j, other in enumerate(self.buttons):
+            if j == index or not self._is_button_visible(other):
+                continue
+            ox1, oy1, ox2, oy2 = component_rect(other)
+            ox1, oy1, ox2, oy2 = ox1 - tap_margin, oy1 - tap_margin, ox2 + tap_margin, oy2 + tap_margin
+            if ox2 < hx1 or ox1 > hx2 or oy2 < hy1 or oy1 > hy2:
+                continue
+            if oy2 < y1:
+                hy1 = max(hy1, oy2 + 1)
+            elif oy1 > y2:
+                hy2 = min(hy2, oy1 - 1)
+            elif ox2 < x1:
+                hx1 = max(hx1, ox2 + 1)
+            elif ox1 > x2:
+                hx2 = min(hx2, ox1 - 1)
+            else:
+                # Overlapping tap zones: no wandering at all
+                hx1, hy1, hx2, hy2 = x1, y1, x2, y2
+        return (hx1, hy1, hx2, hy2)
+
+
+    def handle_touch(self, event: TouchEvent):
+        code = self.touch_top_nav(event)
+        if code is not None:
+            return code
+
+        if event.is_swipe:
+            self.touch_scroll(1 if event.direction == TouchEvent.SWIPE__UP else -1)
+            return None
+
+        index = self.button_index_at(event.x, event.y)
+        if index is None:
+            return None
+
+        if self.button_requires_hold(index):
+            # Only a hold confirms: a tap, however firm, does nothing here
+            if event.is_down:
+                self.touch_select_button(index)
+                # Pauses animations that would compete for the display and the SPI bus (0027)
+                self.hold_in_progress = True
+                try:
+                    held = self.hw_inputs.track_touch_hold(self.hold_rect(index), margin=0, progress_callback=self._render_hold_progress)
+                finally:
+                    self.hold_in_progress = False
+                if held:
+                    return HardwareButtonsConstants.KEY_PRESS
+                self._show_hold_hint()
+            return None
+
+        if event.is_tap:
+            self.touch_select_button(index)
+            return HardwareButtonsConstants.KEY_PRESS
+        return None
+
+
     def _run(self):
+        from seedsigner.hardware import hw_profile
+        is_max = hw_profile.is_max_profile()
         while True:
             ret = self._run_callback()
             if ret is not None:
@@ -486,6 +726,14 @@ class ButtonListScreen(BaseTopNavScreen):
                     HardwareButtonsConstants.KEY_RIGHT,
                 ] + HardwareButtonsConstants.KEYS__ANYCLICK
             )
+
+            if is_max and user_input == HardwareButtonsConstants.OVERRIDE:
+                # SeedSigner Max: a toast (e.g. "Hold to confirm") breaks the wait for input
+                # and holds the Renderer lock while it is shown. Waiting here for that lock
+                # left the touch panel unread: the finger lifting went unseen, and the input
+                # guard then ate the next press, the very hold the hint asks for. Nothing
+                # to do for a toast: straight back to reading the panel.
+                continue
 
             with self.renderer.lock:
                 if not self.top_nav.is_selected and (
@@ -583,6 +831,8 @@ class LargeButtonScreen(BaseTopNavScreen):
 
     button_selected_color: str = GUIConstants.ACCENT_COLOR
     selected_button: int = 0
+    # Seed Max (0031): Home style, icon left of the label (default: SeedSigner's icon above)
+    button_icons_inline: bool = False
 
     def __post_init__(self):
         if not self.button_font_name:
@@ -640,7 +890,17 @@ class LargeButtonScreen(BaseTopNavScreen):
                 "font_size": self.button_font_size,
                 "selected_color": self.button_selected_color,
             }
-            if icon_name:
+            if icon_name and self.button_icons_inline:
+                # Seed Max (0031): icon and label side by side, cyan edge, light-cyan icon
+                button_args.update(
+                    icon_name=icon_name,
+                    is_icon_inline=True,
+                    icon_size=GUIConstants.ICON_LARGE_BUTTON_SIZE - 4,
+                    icon_color=GUIConstants.ACCENT_LIGHT_COLOR,
+                    outline_color=GUIConstants.ACCENT_COLOR,
+                )
+                button = Button(**button_args)
+            elif icon_name:
                 button_args["icon_name"] = icon_name
                 button_args["text_y_offset"] = int(48 / 240 * self.renderer.canvas_height) + GUIConstants.COMPONENT_PADDING
                 button = LargeIconButton(**button_args)
@@ -654,6 +914,26 @@ class LargeButtonScreen(BaseTopNavScreen):
                 button_start_y += button_height + GUIConstants.COMPONENT_PADDING
 
         self.buttons[self.selected_button].is_selected = True
+
+
+    def handle_touch(self, event: TouchEvent):
+        """ SeedSigner Max: tap a big button to open it """
+        code = self.touch_top_nav(event)
+        if code is not None or not event.is_tap:
+            return code
+        for i, button in enumerate(self.buttons):
+            if rect_contains(component_rect(button), event.x, event.y, margin=int(GUIConstants.COMPONENT_PADDING / 2)):
+                with self.renderer.lock:
+                    self.top_nav.is_selected = False
+                    self.top_nav.render_buttons()
+                    self.buttons[self.selected_button].is_selected = False
+                    self.buttons[self.selected_button].render()
+                    self.selected_button = i
+                    button.is_selected = True
+                    button.render()
+                    self.renderer.show_image()
+                return HardwareButtonsConstants.KEY_PRESS
+        return None
 
 
     def _run(self):
@@ -744,13 +1024,15 @@ class QRDisplayScreen(BaseScreen):
     qr_encoder: BaseQrEncoder = None
 
     class QRDisplayThread(BaseThread):
-        def __init__(self, qr_encoder: BaseQrEncoder, qr_brightness: ThreadsafeCounter, tips_start_time: ThreadsafeCounter):
+        def __init__(self, qr_encoder: BaseQrEncoder, qr_brightness: ThreadsafeCounter, tips_start_time: ThreadsafeCounter, overlay=None):
             from seedsigner.gui.renderer import Renderer
             super().__init__()
             self.qr_encoder = qr_encoder
             self.qr_brightness = qr_brightness
             self.renderer = Renderer.get_instance()
             self.tips_start_time = tips_start_time
+            # SeedSigner Max: draws the touch controls beside the QR code on every frame
+            self.overlay = overlay
 
 
         def render_brightness_tip(self, image: Image.Image) -> None:
@@ -831,6 +1113,10 @@ class QRDisplayScreen(BaseScreen):
             settings = Settings.get_instance()
             cur_brightness_setting = settings.get_value(SettingsConstants.SETTING__QR_BRIGHTNESS_TIPS)
             is_brightness_tip_enabled = cur_brightness_setting == SettingsConstants.OPTION__ENABLED
+            if self.overlay is not None:
+                # SeedSigner Max: the "Brighter / Darker" joystick tip would cover the
+                # bottom of the QR code; the touch controls beside it are always visible.
+                is_brightness_tip_enabled = False
             pending_encoder_restart = False
 
             # Loop whether the QR is a single frame or animated; each loop might adjust
@@ -839,10 +1125,15 @@ class QRDisplayScreen(BaseScreen):
                 # convert the self.qr_brightness integer (31-255) into hex triplets
                 hex_color = (hex(self.qr_brightness.cur_count).split('x')[1]) * 3
 
+                # SeedSigner Max: the QR code was hard-coded to 240x240 and drawn in the
+                # top-left corner, over whatever the previous screen left on a larger
+                # display. Use the largest square that fits and center it on black.
+                qr_size = min(self.renderer.canvas_width, self.renderer.canvas_height)
+
                 # Display the brightness tips toast
                 duration = 10 ** 9 * 1.2  # 1.2 seconds
                 if is_brightness_tip_enabled and time.time_ns() - self.tips_start_time.cur_count < duration:
-                    image = self.qr_encoder.part_to_image(self.qr_encoder.cur_part(), 240, 240, border=2, background_color=hex_color)
+                    image = self.qr_encoder.part_to_image(self.qr_encoder.cur_part(), qr_size, qr_size, border=2, background_color=hex_color)
                     self.render_brightness_tip(image)
                     pending_encoder_restart = True
                 else:
@@ -852,7 +1143,15 @@ class QRDisplayScreen(BaseScreen):
                         # brightness tip is stowed.
                         self.qr_encoder.restart()
                         pending_encoder_restart = False
-                    image = self.qr_encoder.next_part_image(240, 240, border=2, background_color=hex_color)
+                    image = self.qr_encoder.next_part_image(qr_size, qr_size, border=2, background_color=hex_color)
+
+                if image.size != (self.renderer.canvas_width, self.renderer.canvas_height):
+                    frame = Image.new("RGB", (self.renderer.canvas_width, self.renderer.canvas_height), GUIConstants.BACKGROUND_COLOR)
+                    frame.paste(image.convert("RGB"), (int((frame.width - image.width) / 2), int((frame.height - image.height) / 2)))
+                    image = frame
+
+                if self.overlay is not None:
+                    self.overlay(image)
 
                 with self.renderer.lock:
                     self.renderer.show_image(image)
@@ -871,11 +1170,209 @@ class QRDisplayScreen(BaseScreen):
             initial_value=settings.get_value(SettingsConstants.SETTING__QR_BRIGHTNESS))
         self.tips_start_time = ThreadsafeCounter(initial_value=time.time_ns())
 
+        # SeedSigner Max: brightness and "Done" buttons in the black bars beside the QR
+        # code (480x320: a 320 px QR leaves 80 px on each side)
+        from seedsigner.hardware import hw_profile
+        qr_size = min(self.canvas_width, self.canvas_height)
+        self.touch_controls = hw_profile.is_max_profile() and (self.canvas_width - qr_size) // 2 >= self.CONTROLS_MIN_BAR_WIDTH
+        self.done_hint_until = ThreadsafeCounter(initial_value=0)      # time.time_ns()
+        # Seed Max (0038): an animated (UR) QR gets a density button too
+        from seedsigner.models.encode_qr import BaseFountainQrEncoder
+        self.density_control = self.touch_controls and isinstance(self.qr_encoder, BaseFountainQrEncoder)
+
         self.threads.append(QRDisplayScreen.QRDisplayThread(
             qr_encoder=self.qr_encoder,
             qr_brightness=self.qr_brightness,
-            tips_start_time=self.tips_start_time
+            tips_start_time=self.tips_start_time,
+            overlay=self.render_touch_controls if self.touch_controls else None,
         ))
+
+
+    def display(self) -> Any:
+        """
+        SeedSigner Max: no battery warning while the QR code is up (see
+        BatteryMonitor.pause_warnings); a warning that comes due meanwhile is shown once
+        the screen closes. A signed PSBT stays on screen until "Done".
+        """
+        # Seed Max (0046): a QR code always goes out at full brightness, whatever the
+        # session's Settings > Brightness (it keeps its own brightness control)
+        from seedsigner.hardware.displays import seedmax_brightness
+        with seedmax_brightness.full_brightness():
+            if not getattr(self, "touch_controls", False):
+                return super().display()
+            from seedsigner.hardware.power import BatteryMonitor
+            monitor = BatteryMonitor.get_instance()
+            monitor.pause_warnings(True)
+            try:
+                return super().display()
+            finally:
+                monitor.pause_warnings(False)
+
+
+    # -----------------------------------------------------------------------------------
+    # SeedSigner Max: touch controls
+    # -----------------------------------------------------------------------------------
+    # On the stock device the joystick changes the brightness and any other key closes
+    # the screen. Translated literally to touch (v4: drag for brightness, tap to close),
+    # every attempt to adjust the brightness closed the screen at the first touch: a drag
+    # only counts after 20 px of travel, and a finger resting on the screen while it is
+    # held up to a webcam closed it too, losing the signed PSBT QR.
+    #
+    # Now the QR code itself ignores touches. The right bar has a big "+" (brighter) in its
+    # upper half and "-" (darker) in its lower half, with a level meter between them; the
+    # left bar has the "Done" button, the only way out. A tap on the QR code lights up
+    # "Done" for a moment, to show where it is. Dragging up/down anywhere still changes
+    # the brightness.
+    CONTROLS_MIN_BAR_WIDTH = 64     # px: narrower side bars (other panels) keep tap = close
+    CONTROLS_MARGIN = 8             # px between a control and the bar's edges
+    DONE_HEIGHT = 84                # px: the Done button, centered vertically in the left bar
+    DONE_TOUCH_SLOP = 10            # px around Done that still count as Done
+    DONE_HINT_NS = 1_500_000_000    # Done highlighted this long after a tap on the QR code
+    BRIGHTNESS_STEP = 31            # same steps as the joystick: 31..255
+    BRIGHTNESS_LEVELS = 8
+
+    DENSITIES = (SettingsConstants.DENSITY__LOW, SettingsConstants.DENSITY__MEDIUM, SettingsConstants.DENSITY__HIGH)
+
+    def control_rects(self) -> dict:
+        """ On-screen (x1, y1, x2, y2) of each control, as drawn """
+        w, h = self.canvas_width, self.canvas_height
+        bar = (w - min(w, h)) // 2
+        m = self.CONTROLS_MARGIN
+        third = (h - 2 * m) // 3
+        done_top = (h - self.DONE_HEIGHT) // 2
+        return {
+            # 0038 review: 20 px of dead space above Done's touch slop, so a low tap on the
+            # density button can't close the QR (a signed PSBT)
+            "density": (m, m, bar - m, done_top - self.DONE_TOUCH_SLOP - 20),
+            "done": (m, done_top, bar - m, done_top + self.DONE_HEIGHT),
+            "brighter": (w - bar + m, m, w - m, m + third - m),
+            "meter": (w - bar + m, m + third, w - m, m + 2 * third - m),
+            "darker": (w - bar + m, m + 2 * third, w - m, h - m),
+        }
+
+
+    def touch_zone(self, x: int, y: int) -> str | None:
+        """
+        "brighter", "darker" or "done" for a tap at (x, y), else None. The whole right bar
+        is live (upper half brighter, lower half darker); in the left bar only Done is.
+        """
+        w, h = self.canvas_width, self.canvas_height
+        bar = (w - min(w, h)) // 2
+        if x >= w - bar:
+            return "brighter" if y < h / 2 else "darker"
+        if x < bar and rect_contains(self.control_rects()["done"], x, y, margin=self.DONE_TOUCH_SLOP):
+            return "done"
+        if x < bar and getattr(self, "density_control", False) and rect_contains(self.control_rects()["density"], x, y):
+            return "density"
+        return None
+
+
+    def density_level(self) -> int:
+        """ 1 (low) .. 3 (high), the density of the QR on screen """
+        d = self.qr_encoder.qr_density
+        return self.DENSITIES.index(d) + 1 if d in self.DENSITIES else 2
+
+
+    def next_density(self):
+        """
+        Seed Max (0038): low -> medium -> high -> low. The same data, cut into bigger or
+        smaller frames: a new encoder with the same arguments and only the density changed,
+        shown from its first frame. The choice is kept for the next QR (setting, in RAM).
+        """
+        import dataclasses
+        from seedsigner.models.settings import Settings
+        density = self.DENSITIES[self.density_level() % len(self.DENSITIES)]
+        encoder = dataclasses.replace(self.qr_encoder, qr_density=density)
+        self.qr_encoder = encoder
+        self.threads[-1].qr_encoder = encoder
+        Settings.get_instance().set_value(SettingsConstants.SETTING__QR_DENSITY, density)
+
+
+    def brightness_level(self) -> int:
+        """ 1..8, as shown by the meter (31 -> 1 ... 248 or 255 -> 8) """
+        return max(1, min(self.BRIGHTNESS_LEVELS, self.qr_brightness.cur_count // self.BRIGHTNESS_STEP))
+
+
+    def render_touch_controls(self, image: Image.Image):
+        """ Draw the controls into the black side bars of a full-screen frame """
+        from seedsigner.gui.components import Fonts
+        draw = ImageDraw.Draw(image)
+        rects = self.control_rects()
+        button_color = GUIConstants.BUTTON_BACKGROUND_COLOR
+        symbol_color = GUIConstants.BUTTON_FONT_COLOR
+
+        # Brighter (+) and darker (-)
+        for name in ("brighter", "darker"):
+            x1, y1, x2, y2 = rects[name]
+            draw.rounded_rectangle((x1, y1, x2, y2), radius=8, fill=button_color)
+            cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+            arm, thick = 14, 3
+            draw.rectangle((cx - arm, cy - thick, cx + arm, cy + thick), fill=symbol_color)
+            if name == "brighter":
+                draw.rectangle((cx - thick, cy - arm, cx + thick, cy + arm), fill=symbol_color)
+
+        # Level meter: one segment per step, filled up to the current level
+        x1, y1, x2, y2 = rects["meter"]
+        level = self.brightness_level()
+        gap = 3
+        seg_h = (y2 - y1 - (self.BRIGHTNESS_LEVELS - 1) * gap) / self.BRIGHTNESS_LEVELS
+        for i in range(self.BRIGHTNESS_LEVELS):
+            # Bottom segment = level 1
+            top = y2 - (i + 1) * seg_h - i * gap
+            fill = GUIConstants.BUTTON_FONT_COLOR if i < level else GUIConstants.INACTIVE_COLOR
+            draw.rectangle((x1 + 14, int(top), x2 - 14, int(top + seg_h)), fill=fill)
+
+        # Seed Max (0038): density, above Done: "QR" and three bars, lit up to the level
+        if getattr(self, "density_control", False):
+            x1, y1, x2, y2 = rects["density"]
+            draw.rounded_rectangle((x1, y1, x2, y2), radius=8, fill=button_color)
+            small = Fonts.get_font(GUIConstants.get_button_font_name(), 16)
+            draw.text(((x1 + x2) // 2, y1 + 16), "QR", fill=symbol_color, font=small, anchor="mm")
+            level = self.density_level()
+            bw, gap = 10, 5
+            left = (x1 + x2) // 2 - (3 * bw + 2 * gap) // 2
+            bottom = y2 - 12
+            for i in range(3):
+                bh = 14 + i * 12
+                fill = GUIConstants.ACCENT_COLOR if i < level else GUIConstants.INACTIVE_COLOR
+                bx = left + i * (bw + gap)
+                draw.rectangle((bx, bottom - bh, bx + bw, bottom), fill=fill)
+
+        # Done: highlighted for a moment after a tap on the QR code
+        hinted = time.time_ns() < self.done_hint_until.cur_count
+        x1, y1, x2, y2 = rects["done"]
+        draw.rounded_rectangle((x1, y1, x2, y2), radius=8,
+                               fill=GUIConstants.ACCENT_COLOR if hinted else button_color)
+        font = Fonts.get_font(GUIConstants.get_button_font_name(), GUIConstants.get_button_font_size())
+        draw.text(((x1 + x2) // 2, (y1 + y2) // 2), _("Done"),
+                  fill=GUIConstants.BUTTON_SELECTED_FONT_COLOR if hinted else symbol_color,
+                  font=font, anchor="mm")
+
+
+    def handle_touch(self, event: TouchEvent):
+        """
+        SeedSigner Max: dragging up/down changes the brightness (like the joystick). With
+        the side-bar controls: "+"/"-" taps change it, "Done" closes the screen, taps on the
+        QR code are ignored (and point to Done). Without them: a tap closes the screen.
+        """
+        if event.is_swipe:
+            return HardwareButtonsConstants.KEY_UP if event.direction == TouchEvent.SWIPE__UP else HardwareButtonsConstants.KEY_DOWN
+        if not event.is_tap:
+            return None
+        if not getattr(self, "touch_controls", False):
+            return HardwareButtonsConstants.KEY_PRESS
+
+        zone = self.touch_zone(event.x, event.y)
+        if zone == "brighter":
+            return HardwareButtonsConstants.KEY_UP
+        if zone == "darker":
+            return HardwareButtonsConstants.KEY_DOWN
+        if zone == "done":
+            return HardwareButtonsConstants.KEY_PRESS
+        if zone == "density":
+            return HardwareButtonsConstants.KEY_LEFT       # Seed Max (0038): see _run
+        self.done_hint_until.set_value(time.time_ns() + self.DONE_HINT_NS)
+        return None
 
 
     def _run(self):
@@ -899,6 +1396,15 @@ class QRDisplayScreen(BaseScreen):
                 # Incrase QR code background brightness
                 self.qr_brightness.set_value(min(self.qr_brightness.cur_count + 31, 255))
                 self.tips_start_time.set_value(time.time_ns())
+
+            elif user_input == HardwareButtonsConstants.KEY_LEFT and getattr(self, "density_control", False):
+                # Seed Max (0038): the density button
+                self.next_density()
+
+            elif user_input == HardwareButtonsConstants.OVERRIDE and getattr(self, "touch_controls", False):
+                # SeedSigner Max: a toast breaks the wait for input (`override_ind`). It is
+                # not the user tapping "Done": the QR code (a signed PSBT) stays on screen.
+                continue
 
             else:
                 # Any other input exits the screen
@@ -987,6 +1493,11 @@ class WarningEdgesThread(BaseThread):
 
         try:
             while self.keep_running:
+                if getattr(screen, "hold_in_progress", False):
+                    # SeedSigner Max (0027): no full frames while a hold-to-confirm runs,
+                    # so they can't keep the touch panel waiting on the shared SPI bus
+                    time.sleep(0.05)
+                    continue
                 with screen.renderer.lock:
                     # Ramp the edges from a darker version out to full color
                     inhale_scalar = inhale_factor * int(255/inhale_max)
@@ -1083,6 +1594,29 @@ class ResetScreen(BaseTopNavScreen):
             screen_y=self.top_nav.height,
             height=self.canvas_height - self.top_nav.height,
         ))
+
+
+
+@dataclass
+class PowerOffScreen(BaseTopNavScreen):
+    """
+    SeedSigner Max: shown while the power switch (MAX16054) cuts the power. Returns after a few
+    seconds only if the power is still on (a bench setup without the switch).
+    """
+    def __post_init__(self):
+        self.title = _("Powering Off")
+        self.show_back_button = False
+        super().__post_init__()
+
+        self.components.append(TextArea(
+            text=_("All in-memory data will be wiped."),
+            screen_y=self.top_nav.height,
+            height=self.canvas_height - self.top_nav.height,
+        ))
+
+
+    def _run(self):
+        time.sleep(3)
 
 
 
@@ -1218,6 +1752,26 @@ class KeyboardScreen(BaseTopNavScreen):
         self.renderer.show_image()
 
 
+    def handle_touch(self, event: TouchEvent):
+        """ SeedSigner Max: tap a key to type it, the check mark to save, back to leave """
+        code = self.touch_top_nav(event)
+        if code is not None or not event.is_tap:
+            return code
+
+        if self.show_save_button and rect_contains(component_rect(self.save_button), event.x, event.y, margin=GUIConstants.COMPONENT_PADDING):
+            return HardwareButtonsConstants.KEY3
+
+        key = self.keyboard.key_at(event.x, event.y)
+        if key is None or not key.is_active:
+            return None
+        with self.renderer.lock:
+            if self.top_nav.is_selected:
+                self.top_nav.is_selected = False
+                self.top_nav.render_buttons()
+            self.keyboard.select_key(key)
+        return HardwareButtonsConstants.KEY_PRESS
+
+
     def _run(self):
         self.cursor_position = len(self.user_input)
 
@@ -1328,3 +1882,6 @@ class MainMenuScreen(LargeButtonScreen):
     title_font_size: int = 26
     show_back_button: bool = False
     show_power_button: bool = True
+    top_nav_brand: bool = True              # Seed Max (0031): "SEED MAX" in place of "Home"
+    button_icons_inline: bool = True        # Seed Max (0031): Home variant A
+    button_font_size: int = 24

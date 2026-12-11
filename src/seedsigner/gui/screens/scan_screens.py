@@ -1,3 +1,4 @@
+import logging
 import time
 
 from dataclasses import dataclass
@@ -10,6 +11,17 @@ from seedsigner.models.decode_qr import DecodeQR
 from seedsigner.models.threads import BaseThread, ThreadsafeCounter
 
 from .screen import BaseScreen
+
+logger = logging.getLogger(__name__)
+
+
+def listed_int(value, allowed, default: int) -> int:
+    """ SeedSigner Max: `value` as an int if it is one of `allowed`, else `default` (junk included) """
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return default
+    return value if value in allowed else default
 
 
 
@@ -52,14 +64,32 @@ class ScanScreen(BaseScreen):
 
     def __post_init__(self):
         from seedsigner.hardware.camera import Camera
+        from seedsigner.hardware import hw_profile
         # Initialize the base class
         super().__post_init__()
+
+        # SeedSigner Max: capture size from Settings > Advanced > Hardware (tuning)
+        if hw_profile.is_max_profile():
+            from seedsigner.models.settings import Settings, SettingsConstants
+            # Only the listed sizes (a settings file on the microSD could say anything)
+            size = listed_int(Settings.get_instance().get_value(SettingsConstants.SETTING__MAX_CAMERA_RESOLUTION),
+                              [value for value, _ in SettingsConstants.ALL_MAX_CAMERA_RESOLUTIONS], hw_profile.CAMERA_RESOLUTION)
+            self.resolution = (size, size)
 
         # TODO: Arrange this with UI elements rather than text
         self.instructions_text = "< " + _("back") + "  |  " + _(self.instructions_text)
 
         self.camera = Camera.get_instance()
         self.camera.start_video_stream_mode(resolution=self.resolution, framerate=self.framerate, format="rgb")
+
+        # SeedSigner Max: zoom for small QR codes (button at the top right of the preview)
+        self.zoom_button_rect = None
+        if hw_profile.is_max_profile():
+            from seedsigner.models.settings import Settings, SettingsConstants
+            zoom = listed_int(Settings.get_instance().get_value(SettingsConstants.SETTING__MAX_CAMERA_ZOOM),
+                              hw_profile.CAMERA_ZOOM_STEPS, hw_profile.CAMERA_ZOOM)
+            self.camera.set_zoom(zoom)
+            self.zoom_button_rect = self.zoom_rect(self.canvas_width)
 
         self.frames_decode_status = ThreadsafeCounter()
 
@@ -70,6 +100,55 @@ class ScanScreen(BaseScreen):
             render_rect=self.render_rect,
             frame_decode_status=self.frames_decode_status,
         ))
+        self.threads[-1].capture_size = self.resolution[0]
+        self.threads[-1].zoom_button_rect = self.zoom_button_rect
+
+
+    def display(self):
+        """
+        SeedSigner Max: no battery warning while scanning. A toast holds the Renderer lock
+        for its 5 s, which froze the live preview in the middle of an animated PSBT. A
+        warning that comes due meanwhile is shown once the scan is over.
+        """
+        from seedsigner.hardware import hw_profile
+        if not hw_profile.is_max_profile():
+            return super().display()
+        from seedsigner.hardware.power import BatteryMonitor
+        monitor = BatteryMonitor.get_instance()
+        monitor.pause_warnings(True)
+        try:
+            return super().display()
+        finally:
+            monitor.pause_warnings(False)
+
+
+    # SeedSigner Max: zoom button, top right of the live preview (the frame-rate overlay,
+    # when on, is at the top left; "< back" and the progress bar are at the bottom)
+    ZOOM_BUTTON_SIZE = (96, 44)
+    ZOOM_TOUCH_SLOP = 12
+
+    @classmethod
+    def zoom_rect(cls, canvas_width: int) -> tuple[int, int, int, int]:
+        w, h = cls.ZOOM_BUTTON_SIZE
+        right = canvas_width - GUIConstants.EDGE_PADDING
+        return (right - w, GUIConstants.EDGE_PADDING, right, GUIConstants.EDGE_PADDING + h)
+
+
+    def toggle_zoom(self):
+        """ Next step of hw_profile.CAMERA_ZOOM_STEPS, applied at once, kept until restart """
+        from seedsigner.hardware import hw_profile
+        from seedsigner.models.settings import Settings, SettingsConstants
+        steps = list(hw_profile.CAMERA_ZOOM_STEPS)
+        current = self.camera.zoom
+        zoom = steps[(steps.index(current) + 1) % len(steps)] if current in steps else steps[0]
+        self.camera.set_zoom(zoom)
+        try:
+            # Persistent Settings on: this also writes the SD card; a failing write (card
+            # pulled, read-only) must not abort the scan in progress
+            Settings.get_instance().set_value(SettingsConstants.SETTING__MAX_CAMERA_ZOOM, zoom)
+        except Exception as e:
+            logger.warning(f"Camera zoom not saved: {e}")
+        return zoom
 
 
     class LivePreviewThread(BaseThread):
@@ -88,12 +167,21 @@ class ScanScreen(BaseScreen):
             self.render_width = self.render_rect[2] - self.render_rect[0]
             self.render_height = self.render_rect[3] - self.render_rect[1]
             self.decoder_fps = "0.0"
+            self.capture_size = 480
+            self.zoom_button_rect = None       # SeedSigner Max: drawn when set
 
             super().__init__()
 
 
         def run(self):
+            from seedsigner.hardware import hw_profile
             instructions_font = Fonts.get_font(GUIConstants.get_body_font_name(), GUIConstants.get_button_font_size())
+
+            # SeedSigner Max: RGB frames (faster to display), optional frame-rate overlay
+            is_max = hw_profile.is_max_profile()
+            show_fps = is_max and hw_profile.CAMERA_FPS_OVERLAY
+            fps_font = Fonts.get_font(GUIConstants.FIXED_WIDTH_FONT_NAME, 14) if show_fps else None
+            preview_times = []
 
             # pre-calculate how big the animated QR percent display can be
             (left, top, right, bottom) = instructions_font.getbbox("100%")
@@ -101,9 +189,11 @@ class ScanScreen(BaseScreen):
 
             num_frames = 0
             while self.keep_running:
-                frame = self.camera.read_video_stream(as_image=True)
+                frame = self.camera.read_video_stream(as_image=True, rgb=is_max)
                 if frame is not None:
                     num_frames += 1
+                    if show_fps:
+                        preview_times = (preview_times + [time.time()])[-10:]
                     
                     scan_text = None
                     progress_percentage = self.decoder.get_percent_complete()
@@ -216,10 +306,61 @@ class ScanScreen(BaseScreen):
                                     width=1,
                                 )
 
+                        if self.zoom_button_rect:
+                            self.render_zoom_button(frame, self.zoom_button_rect, self.camera.zoom)
+
+                        if show_fps:
+                            preview_fps = 0.0
+                            if len(preview_times) > 1:
+                                preview_fps = (len(preview_times) - 1) / max(preview_times[-1] - preview_times[0], 0.001)
+                            ImageDraw.Draw(frame).text(
+                                (GUIConstants.EDGE_PADDING, GUIConstants.EDGE_PADDING),
+                                self.fps_text(preview_fps, self.decoder_fps, self.capture_size),
+                                fill="white", font=fps_font, stroke_width=1, stroke_fill="black")
+
                         self.renderer.show_image(frame, show_direct=True)
 
                 if self.camera._video_stream is None:
                     break
+
+
+        @staticmethod
+        def render_zoom_button(frame: Image.Image, rect: tuple, zoom) -> None:
+            """ SeedSigner Max: "Zoom 2x" pill, highlighted when zoomed in """
+            draw = ImageDraw.Draw(frame)
+            zoomed = zoom != 1
+            draw.rounded_rectangle(rect, radius=10,
+                                   fill=GUIConstants.ACCENT_COLOR if zoomed else (0, 0, 0),
+                                   outline=GUIConstants.BODY_FONT_COLOR, width=1)
+            font = Fonts.get_font(GUIConstants.get_button_font_name(), GUIConstants.get_button_font_size())
+            draw.text((int((rect[0] + rect[2]) / 2), int((rect[1] + rect[3]) / 2)), _("Zoom") + f" {zoom}x",
+                      fill=GUIConstants.BUTTON_SELECTED_FONT_COLOR if zoomed else GUIConstants.BODY_FONT_COLOR,
+                      font=font, anchor="mm")
+
+
+        @staticmethod
+        def fps_text(preview_fps: float, decoder_fps: str, capture_size: int) -> str:
+            """ SeedSigner Max: the frame-rate overlay """
+            return f"preview {preview_fps:4.1f} fps  decode {decoder_fps} fps  {capture_size}px"
+
+
+    def handle_touch(self, event):
+        """
+        SeedSigner Max: "< back" is drawn at the bottom of the live preview. A tap on
+        the lower part of the screen leaves; the zoom button at the top right cycles the
+        zoom; the rest of the screen ignores touches, so a thumb resting on it while
+        aiming doesn't abort the scan.
+        """
+        from seedsigner.hardware.buttons import HardwareButtonsConstants
+        from seedsigner.hardware.touch import rect_contains
+        zoom_rect = getattr(self, "zoom_button_rect", None)
+        if event.is_tap and zoom_rect and rect_contains(zoom_rect, event.x, event.y, margin=self.ZOOM_TOUCH_SLOP):
+            # SeedSigner Max: the zoom button; the scan goes on
+            self.toggle_zoom()
+            return None
+        if event.is_tap and event.y > self.canvas_height * 0.6:
+            return HardwareButtonsConstants.KEY_LEFT
+        return None
 
 
     def _run(self):

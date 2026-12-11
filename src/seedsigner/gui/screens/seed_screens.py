@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw, ImageFilter
 from typing import List
 
 from seedsigner.hardware.buttons import HardwareButtons, HardwareButtonsConstants
+from seedsigner.hardware.touch import TouchEvent, rect_contains
 from seedsigner.helpers.qr import QR
 from seedsigner.gui.components import (Button, FontAwesomeIconConstants, Fonts, FormattedAddress, IconButton,
     IconTextLine, SeedSignerIconConstants, TextArea, GUIConstants, reflow_text_into_pages)
@@ -15,7 +16,7 @@ from seedsigner.gui.keyboard import Keyboard, TextEntryDisplay
 from seedsigner.gui.renderer import Renderer
 from seedsigner.models.threads import BaseThread, ThreadsafeCounter
 
-from .screen import RET_CODE__BACK_BUTTON, BaseScreen, BaseTopNavScreen, ButtonListScreen, ButtonOption, KeyboardScreen, LargeIconStatusScreen, WarningEdgesMixin
+from .screen import RET_CODE__BACK_BUTTON, BaseScreen, BaseTopNavScreen, ButtonListScreen, ButtonOption, KeyboardScreen, LargeIconStatusScreen, WarningEdgesMixin, component_rect
 
 logger = logging.getLogger(__name__)
 
@@ -249,6 +250,145 @@ class SeedMnemonicEntryScreen(BaseTopNavScreen):
         self.render_possible_matches()
 
         self.renderer.show_image()
+
+
+    # SeedSigner Max: touch zones of the candidate words (0026). Every word shown,
+    # the highlighted one included, owns the band of the list nearest to it: the
+    # boundary between two neighbors is halfway between their visible edges (the text
+    # of a word, the button of the highlighted one), so there is no dead band and a tap
+    # a few pixels off still picks the word it was meant for. Beyond the first and the
+    # last word shown, MATCH_EDGE_TOUCH_MARGIN px still count; the rest of the column is
+    # empty space.
+    MATCH_EDGE_TOUCH_MARGIN = 4
+    MATCH_ARROW_TOUCH_MARGIN = 4
+
+    def match_rows(self) -> list[tuple[int, int, int]]:
+        """
+        SeedSigner Max: (word index, top, bottom) of every candidate word on screen, top
+        to bottom, the highlighted one included (its button). The rows are computed
+        exactly as `render_possible_matches()` draws them: the highlighted word in row 3
+        of 11, the others baseline-anchored ("ls") at `cur_y`, `word_font_height` tall;
+        rows hidden under the top nav or below the bottom edge are left out.
+        """
+        highlighted_row = 3
+        num_possible_rows = 11
+        rows = []
+        list_starting_index = self.selected_possible_words_index - highlighted_row
+        for row, i in enumerate(range(list_starting_index, list_starting_index + num_possible_rows)):
+            if i < 0:
+                continue
+            if i >= len(self.possible_words):
+                break
+            if row == highlighted_row:
+                x1, y1, x2, y2 = component_rect(self.matches_list_highlight_button)
+                rows.append((i, y1, y2))
+                continue
+            if row < highlighted_row:
+                baseline = self.highlighted_row_y - GUIConstants.COMPONENT_PADDING - (highlighted_row - row - 1) * self.matches_list_row_height
+            else:
+                baseline = self.highlighted_row_y + self.matches_list_highlight_button.height + (row - highlighted_row) * self.matches_list_row_height
+            top = baseline - self.word_font_height
+            if top < self.top_nav.height or baseline > self.canvas_height:
+                continue
+            rows.append((i, int(top), int(baseline)))
+        return rows
+
+
+    def match_zones(self) -> list[tuple[int, int, int]]:
+        """
+        SeedSigner Max: (word index, y1, y2) of the touch zone of every candidate word on
+        screen, top to bottom, the highlighted one included. Inclusive integer bounds;
+        consecutive zones touch with no gap and no overlap.
+        """
+        rows = self.match_rows()
+        zones = []
+        for k, (index, top, bottom) in enumerate(rows):
+            if k > 0:
+                y1 = (rows[k - 1][2] + top) // 2 + 1
+            else:
+                y1 = top - self.MATCH_EDGE_TOUCH_MARGIN
+            if k + 1 < len(rows):
+                y2 = (bottom + rows[k + 1][1]) // 2
+            else:
+                y2 = bottom + self.MATCH_EDGE_TOUCH_MARGIN
+            zones.append((index, max(y1, self.top_nav.height), min(y2, self.canvas_height - 1)))
+        return zones
+
+
+    def match_row_zones(self) -> list[tuple[int, int, int]]:
+        """ SeedSigner Max: `match_zones()` without the highlighted word """
+        return [zone for zone in self.match_zones() if zone[0] != self.selected_possible_words_index]
+
+
+    def touch_matches_list(self, event: TouchEvent):
+        """
+        SeedSigner Max: a tap on the column of candidate words (0022, 0026).
+        - the up/down arrows scroll the list by one word (KEY1 / KEY3), as before;
+        - otherwise the word whose zone the tap falls in is chosen at once (KEY2, after
+          moving the selection onto it): the highlighted word or any other word shown,
+          whichever is nearest;
+        - empty space (above the first word, below the last one) is ignored.
+        """
+        if rect_contains(component_rect(self.matches_list_up_button), event.x, event.y, margin=self.MATCH_ARROW_TOUCH_MARGIN):
+            return HardwareButtonsConstants.KEY1
+        if rect_contains(component_rect(self.matches_list_down_button), event.x, event.y, margin=self.MATCH_ARROW_TOUCH_MARGIN):
+            return HardwareButtonsConstants.KEY3
+
+        for index, zone_y1, zone_y2 in self.match_zones():
+            if zone_y1 <= event.y <= zone_y2:
+                # `_run()` takes `possible_words[selected_possible_words_index]` on KEY2
+                # and plays the usual "word stored" animation with it
+                self.selected_possible_words_index = index
+                return HardwareButtonsConstants.KEY2
+        return None
+
+
+    def handle_touch(self, event: TouchEvent):
+        """
+        SeedSigner Max: tap a letter to type it (only letters that can still lead to a
+        BIP-39 word are active), DEL to delete. The candidate words on the right: tap a
+        word to choose it, the arrows (or drag) to scroll the list.
+        """
+        if event.is_tap and self.is_back_touch(event.x, event.y):
+            with self.renderer.lock:
+                self.is_input_in_top_nav = True
+                self.top_nav.left_button.is_selected = True
+                self.top_nav.left_button.render()
+                self.renderer.show_image()
+            return HardwareButtonsConstants.KEY_PRESS
+
+        if event.x >= self.matches_list_x:
+            if not self.possible_words:
+                return None
+            if event.is_swipe:
+                # Finger up shows the words further down the list, like KEY3
+                return HardwareButtonsConstants.KEY3 if event.direction == TouchEvent.SWIPE__UP else HardwareButtonsConstants.KEY1
+            if event.is_tap:
+                return self.touch_matches_list(event)
+            return None
+
+        if not event.is_tap:
+            return None
+        key = self.keyboard.key_at(event.x, event.y)
+        if key is None:
+            return None
+        if not key.is_additional_key and key.code not in self.possible_alphabet:
+            # No BIP-39 word continues with this letter
+            return None
+
+        with self.renderer.lock:
+            if self.is_input_in_top_nav:
+                self.is_input_in_top_nav = False
+                self.top_nav.left_button.is_selected = False
+                self.top_nav.left_button.render()
+            self.keyboard.select_key(key)
+            if not key.is_additional_key:
+                # Same as the joystick hovering on the letter: `_run()` locks it in on
+                # KEY_PRESS (without this, a letter left hovering by the initial state
+                # would be locked in instead of the tapped one)
+                self.letters = self.letters[:-1]
+                self.letters.append(key.code)
+        return HardwareButtonsConstants.KEY_PRESS
 
 
     def _run(self):
@@ -589,6 +729,9 @@ class SeedExportXpubCustomDerivationScreen(KeyboardScreen):
 
 @dataclass
 class SeedExportXpubDetailsScreen(WarningEdgesMixin, ButtonListScreen):
+    # SeedSigner Max: irreversible action, the finger must be held (see ButtonListScreen)
+    requires_hold_to_confirm = True
+
     # Customize defaults
     is_bottom_list: bool = True
     fingerprint: str = None
@@ -659,6 +802,10 @@ class SeedAddPassphraseScreen(BaseTopNavScreen):
     KEYBOARD__SYMBOLS_1_BUTTON_TEXT = "!@#"
     KEYBOARD__SYMBOLS_2_BUTTON_TEXT = "*[]"
 
+    # SeedSigner Max: lines and font size of the passphrase field (see __post_init__)
+    PASSPHRASE_LINES = 3
+    PASSPHRASE_FONT_SIZE = 20
+
 
     def __post_init__(self):
         self.title = _("BIP-39 Passphrase")
@@ -683,6 +830,15 @@ class SeedAddPassphraseScreen(BaseTopNavScreen):
         text_entry_display_y = self.top_nav.height
         text_entry_display_height = 30
 
+        # SeedSigner Max: the passphrase on PASSPHRASE_LINES lines instead of one that
+        # scrolls sideways; the keyboard below gives up the height it needs
+        from seedsigner.hardware import hw_profile
+        self.multi_line_passphrase = hw_profile.is_max_profile()
+        if self.multi_line_passphrase:
+            from seedsigner.gui.keyboard import MultiLineTextEntryDisplay
+            text_entry_display_height = MultiLineTextEntryDisplay.height_for(
+                GUIConstants.FIXED_WIDTH_EMPHASIS_FONT_NAME, self.PASSPHRASE_FONT_SIZE, self.PASSPHRASE_LINES)
+
         keyboard_start_y = text_entry_display_y + text_entry_display_height + GUIConstants.COMPONENT_PADDING
         self.keyboard_abc = Keyboard(
             draw=self.renderer.draw,
@@ -699,7 +855,7 @@ class SeedAddPassphraseScreen(BaseTopNavScreen):
                 Keyboard.KEY_SPACE_5,
                 Keyboard.KEY_CURSOR_LEFT,
                 Keyboard.KEY_CURSOR_RIGHT,
-                Keyboard.KEY_BACKSPACE
+                Keyboard.KEY_BACKSPACE_2   # Seed Max: 9 columns, the 0.8.8 3-cell DEL would not fit
             ],
             auto_wrap=[Keyboard.WRAP_LEFT, Keyboard.WRAP_RIGHT]
         )
@@ -719,7 +875,7 @@ class SeedAddPassphraseScreen(BaseTopNavScreen):
                 Keyboard.KEY_SPACE_5,
                 Keyboard.KEY_CURSOR_LEFT,
                 Keyboard.KEY_CURSOR_RIGHT,
-                Keyboard.KEY_BACKSPACE
+                Keyboard.KEY_BACKSPACE_2   # Seed Max: 9 columns, the 0.8.8 3-cell DEL would not fit
             ],
             auto_wrap=[Keyboard.WRAP_LEFT, Keyboard.WRAP_RIGHT],
             render_now=False
@@ -787,18 +943,34 @@ class SeedAddPassphraseScreen(BaseTopNavScreen):
             render_now=False
         )
 
-        self.text_entry_display = TextEntryDisplay(
-            canvas=self.renderer.canvas,
-            rect=(
-                GUIConstants.EDGE_PADDING,
-                text_entry_display_y,
-                self.canvas_width - self.right_panel_buttons_width,
-                text_entry_display_y + text_entry_display_height
-            ),
-            cursor_mode=TextEntryDisplay.CURSOR_MODE__BAR,
-            is_centered=False,
-            cur_text=''.join(self.passphrase)
-        )
+        if self.multi_line_passphrase:
+            self.text_entry_display = MultiLineTextEntryDisplay(
+                canvas=self.renderer.canvas,
+                rect=(
+                    GUIConstants.EDGE_PADDING,
+                    text_entry_display_y,
+                    self.canvas_width - self.right_panel_buttons_width,
+                    text_entry_display_y + text_entry_display_height
+                ),
+                font_size=self.PASSPHRASE_FONT_SIZE,
+                num_lines=self.PASSPHRASE_LINES,
+                cursor_mode=TextEntryDisplay.CURSOR_MODE__BAR,
+                is_centered=False,
+                cur_text=''.join(self.passphrase)
+            )
+        else:
+            self.text_entry_display = TextEntryDisplay(
+                canvas=self.renderer.canvas,
+                rect=(
+                    GUIConstants.EDGE_PADDING,
+                    text_entry_display_y,
+                    self.canvas_width - self.right_panel_buttons_width,
+                    text_entry_display_y + text_entry_display_height
+                ),
+                cursor_mode=TextEntryDisplay.CURSOR_MODE__BAR,
+                is_centered=False,
+                cur_text=''.join(self.passphrase)
+            )
 
         # Nudge the buttons off the right edge w/padding
         hw_button_x = self.canvas_width - self.right_panel_buttons_width + GUIConstants.COMPONENT_PADDING
@@ -870,6 +1042,33 @@ class SeedAddPassphraseScreen(BaseTopNavScreen):
         self.renderer.show_image()
 
 
+    def handle_touch(self, event: TouchEvent):
+        """
+        SeedSigner Max: tap a key to type it; the three buttons on the right (ABC/abc,
+        123/!@#/*[], check mark) are KEY1, KEY2 and KEY3.
+        """
+        code = self.touch_top_nav(event)
+        if code is not None or not event.is_tap:
+            return code
+
+        for button, button_code in ((self.hw_button1, HardwareButtonsConstants.KEY1),
+                                    (self.hw_button2, HardwareButtonsConstants.KEY2),
+                                    (self.hw_button3, HardwareButtonsConstants.KEY3)):
+            if rect_contains(component_rect(button), event.x, event.y, margin=GUIConstants.COMPONENT_PADDING):
+                return button_code
+
+        keyboard = getattr(self, "touch_cur_keyboard", self.keyboard_abc)
+        key = keyboard.key_at(event.x, event.y)
+        if key is None:
+            return None
+        with self.renderer.lock:
+            if self.top_nav.is_selected:
+                self.top_nav.is_selected = False
+                self.top_nav.render_buttons()
+            keyboard.select_key(key)
+        return HardwareButtonsConstants.KEY_PRESS
+
+
     def _run(self):
         cursor_position = len(self.passphrase)
         cur_keyboard = self.keyboard_abc
@@ -878,6 +1077,9 @@ class SeedAddPassphraseScreen(BaseTopNavScreen):
 
         # Start the interactive update loop
         while True:
+            # SeedSigner Max: the touch handler needs the keyboard currently shown
+            self.touch_cur_keyboard = cur_keyboard
+
             input = self.hw_inputs.wait_for(HardwareButtonsConstants.ALL_KEYS)
 
             keyboard_swap = False
@@ -1191,6 +1393,10 @@ class SeedTranscribeSeedQRZoomedInScreen(BaseScreen):
     initial_zone_x: int = 0
     initial_zone_y: int = 0
 
+    # SeedSigner Max: extra pixels around the "click to exit" label that still count as a
+    # tap on it (resistive touch is a few pixels off).
+    EXIT_TOUCH_MARGIN = 12
+
     def __post_init__(self):
         super().__post_init__()
 
@@ -1251,13 +1457,15 @@ class SeedTranscribeSeedQRZoomedInScreen(BaseScreen):
         (left, top, right, bottom) = font.getbbox(msg, anchor="ls")
         msg_height = -1 * top + GUIConstants.COMPONENT_PADDING
         msg_width = right + 2*GUIConstants.COMPONENT_PADDING
+        # SeedSigner Max: remember where the label is so a tap on it exits.
+        self.exit_label_rect = (
+            int((self.canvas_width - msg_width)/2),
+            self.canvas_height - msg_height,
+            int((self.canvas_width + msg_width)/2),
+            self.canvas_height
+        )
         zone_mask_draw.rectangle(
-            (
-                int((self.canvas_width - msg_width)/2),
-                self.canvas_height - msg_height,
-                int((self.canvas_width + msg_width)/2),
-                self.canvas_height
-            ),
+            self.exit_label_rect,
             fill=GUIConstants.BACKGROUND_COLOR,
         )
         zone_mask_draw.text(
@@ -1325,6 +1533,41 @@ class SeedTranscribeSeedQRZoomedInScreen(BaseScreen):
             self.qr_image.crop((self.cur_pixel_x, self.cur_pixel_y, self.cur_pixel_x + self.canvas_width, self.cur_pixel_y + self.canvas_height)),
             alpha_overlay=Image.alpha_composite(self.zone_mask, zone_labels)
         )
+
+
+    def zone_hole_rect(self):
+        """ The highlighted zone in the middle of the screen (the hole in the mask) """
+        return (
+            self.zone_mask_offset_x,
+            self.zone_mask_offset_y,
+            self.canvas_width - self.zone_mask_offset_x,
+            self.canvas_height - self.zone_mask_offset_y,
+        )
+
+
+    def handle_touch(self, event: TouchEvent):
+        """
+        SeedSigner Max: the screen works as a d-pad.
+        - A tap on the "click to exit" label (with a small margin) leaves the screen.
+          It is the only way out: before 0029 the whole middle of the screen (240x160 px)
+          exited too, and on 25x25/29x29 codes, where the highlighted zone is only
+          120 px, a tap just outside the zone meant to pan quit the backup instead.
+        - A tap inside the highlighted zone does nothing (the user is reading it).
+        - Any other tap pans one zone towards the nearest side, split along the screen
+          diagonals, so there is no band where a tap is lost or exits.
+        """
+        if not event.is_tap:
+            return None
+        if rect_contains(self.exit_label_rect, event.x, event.y, margin=self.EXIT_TOUCH_MARGIN):
+            return HardwareButtonsConstants.KEY_PRESS
+        if rect_contains(self.zone_hole_rect(), event.x, event.y):
+            return None
+        # Offset from the centre, scaled so the screen corners lie on the diagonals
+        dx = (event.x - self.canvas_width / 2) / (self.canvas_width / 2)
+        dy = (event.y - self.canvas_height / 2) / (self.canvas_height / 2)
+        if abs(dx) >= abs(dy):
+            return HardwareButtonsConstants.KEY_LEFT if dx < 0 else HardwareButtonsConstants.KEY_RIGHT
+        return HardwareButtonsConstants.KEY_UP if dy < 0 else HardwareButtonsConstants.KEY_DOWN
 
 
     def _run(self):
@@ -1440,11 +1683,25 @@ class SeedAddressVerificationScreen(ButtonListScreen):
 
         super().__post_init__()
 
-        address_display = FormattedAddress(
-            address=self.address,
-            max_lines=1,
-            screen_y=self.top_nav.height
-        )
+        from seedsigner.hardware import hw_profile
+        if hw_profile.is_max_profile():
+            # Seed Max (0041): the whole address in groups of 4; below it the script type
+            # line and "Checking address N" still fit above the buttons
+            from seedsigner.gui.components import seedmax_fit_address
+            below = GUIConstants.LABEL_FONT_SIZE + GUIConstants.get_body_font_size() + 4*GUIConstants.COMPONENT_PADDING
+            address_display = seedmax_fit_address(
+                screen_x=GUIConstants.EDGE_PADDING,
+                width=self.canvas_width - 2*GUIConstants.EDGE_PADDING,
+                screen_y=self.top_nav.height + int(GUIConstants.COMPONENT_PADDING/2),
+                max_height=self.buttons[0].screen_y - self.top_nav.height - below,
+                address=self.address,
+            )
+        else:
+            address_display = FormattedAddress(
+                address=self.address,
+                max_lines=1,
+                screen_y=self.top_nav.height
+            )
         self.components.append(address_display)
 
         text = f"{self.sig_type} - {self.script_type}"
@@ -1538,11 +1795,20 @@ class SeedAddressVerificationSuccessScreen(LargeIconStatusScreen):
             # TRANSLATOR_NOTE: Describes the address type (change or receive)
             address_type = _("receive address")
 
-        self.components.append(FormattedAddress(
-            screen_y=self.components[-1].screen_y + self.components[-1].height + GUIConstants.COMPONENT_PADDING,
-            address=self.address,
-            max_lines=1,  # Use abbreviated format w/ellipsis
-        ))
+        from seedsigner.hardware import hw_profile
+        if hw_profile.is_max_profile():
+            # Seed Max (0033): the whole address, in groups of 4, never "bc1qfe4...099vw0f"
+            from seedsigner.gui.components import SeedMaxGroupedAddress
+            self.components.append(SeedMaxGroupedAddress(
+                screen_y=self.components[-1].screen_y + self.components[-1].height + GUIConstants.COMPONENT_PADDING,
+                address=self.address,
+            ))
+        else:
+            self.components.append(FormattedAddress(
+                screen_y=self.components[-1].screen_y + self.components[-1].height + GUIConstants.COMPONENT_PADDING,
+                address=self.address,
+                max_lines=1,  # Use abbreviated format w/ellipsis
+            ))
 
         self.components.append(TextArea(
             text=address_type,
@@ -1649,6 +1915,9 @@ class SeedSignMessageConfirmMessageScreen(ButtonListScreen):
 
 @dataclass
 class SeedSignMessageConfirmAddressScreen(ButtonListScreen):
+    # SeedSigner Max: irreversible action, the finger must be held (see ButtonListScreen)
+    requires_hold_to_confirm = True
+
     derivation_path: str = None
     address: str = None
 
@@ -1669,9 +1938,22 @@ class SeedSignMessageConfirmAddressScreen(ButtonListScreen):
         )
         self.components.append(derivation_path_display)
 
-        address_display = FormattedAddress(
-            address=self.address,
-            max_lines=3,
-            screen_y=derivation_path_display.screen_y + derivation_path_display.height + 2*GUIConstants.COMPONENT_PADDING,
-        )
+        from seedsigner.hardware import hw_profile
+        if hw_profile.is_max_profile():
+            # Seed Max (0041): the whole address in groups of 4
+            from seedsigner.gui.components import seedmax_fit_address
+            address_y = derivation_path_display.screen_y + derivation_path_display.height + 2*GUIConstants.COMPONENT_PADDING
+            address_display = seedmax_fit_address(
+                screen_x=GUIConstants.EDGE_PADDING,
+                width=self.canvas_width - 2*GUIConstants.EDGE_PADDING,
+                screen_y=address_y,
+                max_height=self.buttons[0].screen_y - GUIConstants.COMPONENT_PADDING - address_y,
+                address=self.address,
+            )
+        else:
+            address_display = FormattedAddress(
+                address=self.address,
+                max_lines=3,
+                screen_y=derivation_path_display.screen_y + derivation_path_display.height + 2*GUIConstants.COMPONENT_PADDING,
+            )
         self.components.append(address_display)

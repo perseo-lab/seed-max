@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from gettext import gettext as _
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
+
+from seedsigner.hardware import hw_profile
 from typing import Any, List, Tuple
 
 from seedsigner.gui.renderer import Renderer
@@ -27,9 +29,15 @@ class GUIConstants:
     COMPONENT_PADDING = 8
     LIST_ITEM_PADDING = 4
 
-    BACKGROUND_COLOR = "#000000"
-    INACTIVE_COLOR = "#414141"
-    ACCENT_COLOR = "#FF9F0A" # Active Color
+    # Seed Max (0031): night blue and cyan, like the Anti-Klepto Check SD. The semantic
+    # colors below (warning, error, success, info) stay SeedSigner's: a warning must look
+    # like a warning.
+    BACKGROUND_COLOR = "#0A0E30"
+    INACTIVE_COLOR = "#3A4372"
+    ACCENT_COLOR = "#45E6D6" # Active Color
+    ACCENT_LIGHT_COLOR = "#BEFFF8"
+    MAINNET_COLOR = "#FF9F0A"   # Seed Max (0031): the mainnet bitcoin icon stays orange (regtest is cyan)
+    HOLD_BAR_COLOR = "#0A0E30"  # Seed Max (0031): the hold-to-confirm bar, on the selected (cyan) button
     WARNING_COLOR = "#FFD60A"
     DIRE_WARNING_COLOR = "#FF5700"
     ERROR_COLOR = "#FF1B0A"
@@ -89,7 +97,7 @@ class GUIConstants:
 
     # TODO: this should have a get_label_font_size() method like the others for l10n
     LABEL_FONT_SIZE = BODY_FONT_MIN_SIZE
-    LABEL_FONT_COLOR = "#777777"
+    LABEL_FONT_COLOR = "#8C97C8"     # Seed Max (0031): readable on night blue
 
     BUTTON_FONT_NAME = BASE_LOCALE_FONTS.copy()
     BUTTON_FONT_NAME["default"] = "OpenSans-SemiBold"
@@ -103,8 +111,13 @@ class GUIConstants:
         SettingsConstants.LOCALE__CHINESE_SIMPLIFIED: 20,
     }
     BUTTON_FONT_COLOR = "#FCFCFC"
-    BUTTON_BACKGROUND_COLOR = "#2C2C2C"
+    BUTTON_BACKGROUND_COLOR = "#16205A"   # Seed Max (0031): glass blue
+    BUTTON_OUTLINE_COLOR = "#2C4BB0"      # Seed Max (0031): every button has an edge
+    TOP_NAV_LINE_COLOR = "#45E6D6"        # Seed Max (0031): the horizon line under the top nav
     BUTTON_HEIGHT = 32
+    if hw_profile.is_max_profile():
+        # SeedSigner Max: bigger touch targets on the 4.0" panel (see hw_profile.py)
+        BUTTON_HEIGHT = hw_profile.TOUCH_BUTTON_HEIGHT
     BUTTON_SELECTED_FONT_COLOR = BACKGROUND_COLOR
     
     NOTIFICATION_COLOR = "#00F100"
@@ -1081,6 +1094,92 @@ class FormattedAddress(BaseComponent):
 
 
 @dataclass
+class SeedMaxGroupedAddress(BaseComponent):
+    """
+    Seed Max (0033): the WHOLE address in groups of 4 characters, never truncated.
+    The first two and the last two groups in the accent colour, the rest in
+    white, fixed-width font, at most GROUPS_PER_LINE groups per line, lines centred.
+
+        bc1q fe4x xxxx xxxx xxxx xxxx
+        xxxx xxxx xxxx 099v w0f
+
+    `lines` keeps (text, groups) per line: the groups joined give back the address exactly
+    (tests/seedmax_identity.py checks it for every address type).
+    """
+    width: int = 0
+    screen_x: int = 0
+    screen_y: int = 0
+    address: str = None
+    font_size: int = 24
+    groups_per_line: int = 0        # 0041: 0 = GROUPS_PER_LINE
+    line_spacing: int = 10          # 0041: pixels between lines
+    GROUP = 4
+    GROUPS_PER_LINE = 6
+    HIGHLIGHT = 2                   # groups lit at each end
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.width == 0:
+            self.width = self.renderer.canvas_width
+        self.font = Fonts.get_font(GUIConstants.FIXED_WIDTH_EMPHASIS_FONT_NAME, self.font_size)
+        left, top, right, bottom = self.font.getbbox("Q")
+        self.char_width = right - left
+        self.line_height = (bottom - top) + self.line_spacing
+        groups = [self.address[i:i + self.GROUP] for i in range(0, len(self.address), self.GROUP)]
+        self.groups = groups
+        per_line = self.groups_per_line or self.GROUPS_PER_LINE
+        if not self.groups_per_line and len(groups) > 3 * per_line:
+            # longer than any address from a seed (P2WSH/P2TR: 62-64): smaller, 8 per line,
+            # so it still takes at most 3 lines and stays above the texts and the button
+            per_line = 8
+            self.font = Fonts.get_font(GUIConstants.FIXED_WIDTH_EMPHASIS_FONT_NAME, self.font_size - 4)
+            left, top, right, bottom = self.font.getbbox("Q")
+            self.char_width = right - left
+            self.line_height = (bottom - top) + 8
+        while per_line > 1 and (per_line * (self.GROUP + 1) - 1) * self.char_width > self.width:
+            per_line -= 1
+        self.lines = [groups[i:i + per_line] for i in range(0, len(groups), per_line)]
+        self.height = len(self.lines) * self.line_height
+        n = len(groups)
+        self.text_params = []
+        index = 0
+        for li, line in enumerate(self.lines):
+            text = " ".join(line)
+            x = self.screen_x + int((self.width - len(text) * self.char_width) / 2)
+            for g in line:
+                lit = index < self.HIGHLIGHT or index >= n - self.HIGHLIGHT
+                color = GUIConstants.ACCENT_COLOR if lit else GUIConstants.BODY_FONT_COLOR
+                self.text_params.append(((x, li * self.line_height), g, color))
+                x += (len(g) + 1) * self.char_width
+                index += 1
+
+
+    def render(self):
+        for (x, y), text, color in self.text_params:
+            self.image_draw.text((x, y + self.screen_y), text=text, fill=color, font=self.font)
+
+
+
+def seedmax_fit_address(address: str, screen_y: int, max_height: int, **kwargs) -> "SeedMaxGroupedAddress":
+    """
+    Seed Max (0041): every address on the Max is shown WHOLE, in groups of
+    4, never "bc1qt2q...6pelmct" (that comes from SeedSigner's 240x240 screen). The largest
+    layout that fits in max_height pixels: 24 px with 6 groups per line, then smaller
+    fonts with more groups per line (always at least 18 px, as the 0033 long addresses).
+    If nothing fits, the smallest layout: the address is still whole.
+    """
+    layouts = ((24, 6, 10), (22, 7, 8), (20, 8, 8), (20, 8, 4), (18, 9, 4))
+    component = None
+    for font_size, per_line, spacing in layouts:
+        component = SeedMaxGroupedAddress(address=address, screen_y=screen_y, font_size=font_size,
+                                          groups_per_line=per_line, line_spacing=spacing, **kwargs)
+        if component.height <= max_height:
+            return component
+    return component
+
+
+
+@dataclass
 class BtcAmount(BaseComponent):
     """
         Display btc value based on the SETTING__BTC_DENOMINATION Setting:
@@ -1111,7 +1210,7 @@ class BtcAmount(BaseComponent):
         if network == SettingsConstants.MAINNET:
             btc_unit = _("btc")
             sats_unit = _("sats")
-            btc_color = GUIConstants.ACCENT_COLOR
+            btc_color = GUIConstants.MAINNET_COLOR      # Seed Max (0031): was ACCENT_COLOR
 
         elif network == SettingsConstants.TESTNET:
             btc_color = GUIConstants.TESTNET_COLOR
@@ -1362,7 +1461,7 @@ class Button(BaseComponent):
 
     font_color: str = GUIConstants.BUTTON_FONT_COLOR
     selected_font_color: str = GUIConstants.BUTTON_SELECTED_FONT_COLOR
-    outline_color: str = None
+    outline_color: str = GUIConstants.BUTTON_OUTLINE_COLOR    # Seed Max (0031): was None
     selected_outline_color: str = None
     is_text_centered: bool = True
     is_selected: bool = False
@@ -1602,6 +1701,21 @@ class Button(BaseComponent):
             icon.screen_x = self.screen_x + self.right_icon_x
             icon.render()
 
+        if outline_color:
+            # Seed Max (0031): the label's background box is drawn after the outline and
+            # covers it at the label's height; draw the edge again on top
+            self.image_draw.rounded_rectangle(
+                (
+                    self.screen_x,
+                    self.screen_y - self.scroll_y,
+                    self.screen_x + self.width,
+                    self.screen_y + self.height - self.scroll_y
+                ),
+                radius=8,
+                outline=outline_color,
+                width=2,
+            )
+
 
 
 @dataclass
@@ -1681,6 +1795,7 @@ class TopNav(BaseComponent):
     show_back_button: bool = True
     show_power_button: bool = False
     is_selected: bool = False
+    brand: bool = False     # Seed Max (0031): the "SEED MAX" wordmark instead of the title
 
 
     def __post_init__(self):
@@ -1763,9 +1878,32 @@ class TopNav(BaseComponent):
             return RET_CODE__POWER_BUTTON
 
 
+    # Seed Max (0031): wordmark height and position on the Home top nav
+    BRAND_HEIGHT = 18
+
+    def brand_box(self) -> tuple[int, int, int, int]:
+        from seedsigner.gui.seedmax import wordmark
+        mark = wordmark(self.BRAND_HEIGHT)
+        x = GUIConstants.EDGE_PADDING
+        if self.show_back_button:
+            x = self.left_button.screen_x + self.left_button.width + GUIConstants.COMPONENT_PADDING
+        y = int((self.height - mark.height) / 2)
+        return (x, y, x + mark.width, y + mark.height)
+
+
     def render(self):
-        self.title.render()
+        if self.brand:
+            from seedsigner.gui.seedmax import wordmark
+            x1, y1, x2, y2 = self.brand_box()
+            self.image_draw.rectangle((0, 0, self.width, self.height - 1), fill=self.background_color)
+            mark = wordmark(self.BRAND_HEIGHT)
+            self.canvas.paste(mark, (x1, y1), mark)       # the top nav is always at (0, 0)
+        else:
+            self.title.render()
+        # Seed Max (0031): a thin cyan horizon under every top nav
+        self.image_draw.line((0, self.height - 1, self.width, self.height - 1), fill=GUIConstants.TOP_NAV_LINE_COLOR, width=1)
         self.render_buttons()
+        self.render_battery()
     
 
     def render_buttons(self):
@@ -1775,6 +1913,87 @@ class TopNav(BaseComponent):
         if self.show_power_button:
             self.right_button.is_selected = self.is_selected
             self.right_button.render()
+
+
+    # SeedSigner Max v5: battery icon at the right of the top nav (UPS HAT (C) INA219)
+    BATTERY_ICON_SIZE = (26, 13)
+
+    def battery_layout(self, percent_text: str):
+        """
+        (text_x, icon_x) for the battery icon and its percentage, or None if it would
+        touch the title. Right-aligned, left of the power button when there is one; the
+        percentage is dropped first if room is short.
+        """
+        right = self.width - GUIConstants.EDGE_PADDING
+        if self.show_power_button:
+            right = self.right_button.screen_x - GUIConstants.COMPONENT_PADDING
+        icon_w = self.BATTERY_ICON_SIZE[0] + 3          # body + nub
+        icon_x = right - icon_w
+        font = Fonts.get_font(GUIConstants.get_body_font_name(), GUIConstants.LABEL_FONT_SIZE)
+        text_w = int(font.getlength(percent_text))
+        title_font = Fonts.get_font(self.font_name, self.font_size)
+        title_right = int(self.width / 2 + title_font.getlength(self.text) / 2)
+        if self.icon_name:
+            title_right += GUIConstants.ICON_FONT_SIZE + 4 + GUIConstants.COMPONENT_PADDING
+        if self.brand:
+            title_right = self.brand_box()[2]           # Seed Max (0031)
+        text_x = icon_x - 4 - text_w
+        if title_right + 6 <= text_x:
+            return (text_x, icon_x)
+        if title_right + 6 <= icon_x:
+            return (None, icon_x)
+        return None
+
+
+    def render_battery(self):
+        if not hw_profile.is_max_profile() or getattr(self.title, "needs_scroll", False):
+            return
+        from seedsigner.hardware.power import BatteryMonitor
+        monitor = BatteryMonitor.get_instance()
+        reading = monitor.current
+        if reading is None:
+            return
+        shown = monitor.shown_percent()
+        fill_percent = monitor.fill_percent()
+        if fill_percent is None:
+            # The reading went stale between the calls above: no icon this time
+            return
+
+        # No number while charging: the cell's voltage then reads high whatever the charge
+        percent_text = f"{shown}%" if shown is not None else ""
+        layout = self.battery_layout(percent_text)
+        if layout is None:
+            return
+        text_x, icon_x = layout
+        if not percent_text:
+            text_x = None
+        w, h = self.BATTERY_ICON_SIZE
+        y = int((self.height - h) / 2)
+        draw = self.image_draw
+        outline = GUIConstants.BODY_FONT_COLOR
+        if fill_percent > 30:
+            fill = GUIConstants.SUCCESS_COLOR
+        elif fill_percent > 15:
+            fill = GUIConstants.WARNING_COLOR
+        else:
+            fill = GUIConstants.ERROR_COLOR
+
+        # Body, nub, charge level
+        draw.rectangle((icon_x, y, icon_x + w - 1, y + h - 1), outline=outline, fill=GUIConstants.BACKGROUND_COLOR, width=1)
+        draw.rectangle((icon_x + w, y + 3, icon_x + w + 2, y + h - 4), fill=outline)
+        inner_w = w - 4
+        level_w = max(1, int(round(inner_w * fill_percent / 100)))
+        draw.rectangle((icon_x + 2, y + 2, icon_x + 1 + level_w, y + h - 3), fill=fill)
+
+        if reading.on_external_power:
+            # Lightning bolt across the body: a USB cable powers the device
+            cx = icon_x + int(w / 2)
+            bolt = [(cx + 2, y - 1), (cx - 4, y + 7), (cx, y + 7), (cx - 2, y + h), (cx + 4, y + 5), (cx, y + 5)]
+            draw.polygon(bolt, fill=GUIConstants.BODY_FONT_COLOR, outline=GUIConstants.BACKGROUND_COLOR)
+
+        if text_x is not None:
+            font = Fonts.get_font(GUIConstants.get_body_font_name(), GUIConstants.LABEL_FONT_SIZE)
+            draw.text((text_x, int(self.height / 2)), percent_text, fill=GUIConstants.LABEL_FONT_COLOR, font=font, anchor="lm")
 
 
 

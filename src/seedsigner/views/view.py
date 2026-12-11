@@ -1,4 +1,5 @@
 import logging
+import time
 from dataclasses import dataclass
 from gettext import gettext as _
 from typing import Type
@@ -114,6 +115,22 @@ class View:
             Instantiates the provided Screen_cls and runs its interactive display.
             Returns the user's input upon completion.
         """
+        # Seed Max (0034): the seed words are typed on the AKC keyboard and reviewed all
+        # together; SeedMnemonicEntryView itself is unchanged (views/seedmax_words.py)
+        from seedsigner.views import seedmax_words
+        if seedmax_words.applies(self, Screen_cls):
+            return seedmax_words.run(self, kwargs)
+
+        # Seed Max (0038): a BIP-85 child's words on one screen (views/seedmax_bip85.py)
+        from seedsigner.views import seedmax_bip85
+        if seedmax_bip85.applies(self, Screen_cls):
+            return seedmax_bip85.run(self, kwargs)
+
+        # Seed Max (0036): menu entries the Max doesn't offer (views/seedmax_menus.py)
+        from seedsigner.views import seedmax_menus
+        if seedmax_menus.applies(self, kwargs):
+            return seedmax_menus.run(self, Screen_cls, kwargs)
+
         self.screen = Screen_cls(**kwargs)
         return self.screen.display()
 
@@ -161,7 +178,13 @@ class Destination:
     def _run_view(self):
         if self.view.has_redirect:
             return self.view.get_redirect()
-        return self.view.run()
+        destination = self.view.run()
+        # Seed Max (0045): a Max screen hook run inside an unchanged SeedSigner View
+        # (View.run_screen) can send the flow elsewhere once that View is done
+        after = getattr(self.view, "seedmax_after_run", None)
+        if after is not None:
+            return after
+        return destination
 
 
     def run(self):
@@ -211,10 +234,20 @@ class MainMenuView(View):
             return Destination(ScanView)
         
         elif button_data[selected_menu_num] == self.SEEDS:
+            from seedsigner.hardware import hw_profile
+            if hw_profile.is_max_profile():
+                # Seed Max (0042): the seeds and the multisig wallets in memory
+                from seedsigner.views.seedmax_wallets import SeedMaxSeedsMenuView
+                return Destination(SeedMaxSeedsMenuView)
             from seedsigner.views.seed_views import SeedsMenuView
             return Destination(SeedsMenuView)
 
         elif button_data[selected_menu_num] == self.TOOLS:
+            from seedsigner.hardware import hw_profile
+            if hw_profile.is_max_profile():
+                # Seed Max (0037): the Max's own Tools menu (views/seedmax_tools.py)
+                from seedsigner.views.seedmax_tools import SeedMaxToolsMenuView
+                return Destination(SeedMaxToolsMenuView)
             from seedsigner.views.tools_views import ToolsMenuView
             return Destination(ToolsMenuView)
 
@@ -283,8 +316,25 @@ class RestartView(View):
 class PowerOffView(View):
     def run(self):
         from seedsigner.gui.screens.screen import PowerOffNotRequiredScreen
+        from seedsigner.hardware import hw_profile
+
+        if hw_profile.has_carrier() and not self.renderer.is_screenshot_generator:
+            # SeedSigner Max: really switch off (MAX16054 CLEAR), which also wipes the RAM
+            from seedsigner.gui.screens.screen import PowerOffScreen
+            PowerOffView.PowerOffThread().start()
+            self.run_screen(PowerOffScreen)
+
+        # Still running: the power switch isn't there (bench setup) or didn't respond
         self.run_screen(PowerOffNotRequiredScreen)
         return Destination(BackStackView)
+
+
+    class PowerOffThread(BaseThread):
+        def run(self):
+            from seedsigner.hardware.power import power_off
+            # Give the screen time to appear first
+            time.sleep(0.5)
+            power_off()
 
 
 
@@ -424,6 +474,10 @@ class OptionDisabledView(View):
 
     def run(self):
         button_data = [self.UPDATE_SETTING, self.DONE]
+        from seedsigner.models.settings_definition import seedmax_locked_value
+        if seedmax_locked_value(self.settings_attr)[0]:
+            # Seed Max (0036): this option is fixed on the device, nothing to update
+            button_data = [self.DONE]
         selected_menu_num = self.run_screen(
             WarningScreen,
             title=_("Option Disabled"),
