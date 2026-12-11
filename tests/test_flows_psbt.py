@@ -1,3 +1,4 @@
+import pytest
 from binascii import a2b_base64
 from copy import deepcopy
 import json
@@ -98,6 +99,8 @@ class TestPSBTFlows(FlowTest):
         ])
 
 
+    # Seed Max (0049): Electrum seeds are fixed off on the Max; SeedSigner's own flow is tested with the lock lifted
+    @pytest.mark.usefixtures("seedsigner_settings_unlocked")
     def test_scan_psbt_first_then_load_electrum_seed(self):
         """
             Should be able to load an Electrum mnemonic after first loading in a psbt.
