@@ -262,7 +262,7 @@ def change_screen():
         button_data=[PSBTChangeDetailsView.VERIFY_MULTISIG, PSBTChangeDetailsView.SKIP_VERIFICATION],
         address="bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", amount=10_000, is_multisig=True,
         fingerprint="73c5da0a", derivation_path="m/48h/0h/0h/2h/1/0",
-        is_change_derivation_path=True, derivation_path_addr_index=0, is_change_addr_verified=False)
+        is_change_derivation_path=True, derivation_path_addr_index=0, render_change_as=0)
 
 
 def test_hold_cannot_count_on_a_neighbor_button():

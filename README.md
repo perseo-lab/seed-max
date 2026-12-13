@@ -6,14 +6,37 @@
 
 | Image | Branch | Latest | What it does |
 |---|---|---|---|
-| **Seed Max** | [`seed-max`](../../tree/seed-max) | v5.15 | SeedSigner 0.8.7 with a 3.5" resistive touch UI and a battery. Signs exactly like SeedSigner 0.8.7. |
+| **Seed Max** | [`seed-max`](../../tree/seed-max) | v6.0 | SeedSigner 0.8.8 with a 3.5" resistive touch UI and a battery. Signs exactly like SeedSigner 0.8.8. |
 | **Anti-Skippy Check** | **[perseo-lab/anti-skippy-check](https://github.com/perseo-lab/anti-skippy-check)** | [latest release](https://github.com/perseo-lab/anti-skippy-check/releases/latest) | A separate image that **never signs**. It verifies transactions signed by *another* device (Coldcard Q, SeedSigner, Trezor) against your seed. Formerly Anti-Klepto Check, now in its own repository, for Raspy Max and standard SeedSigner; the [`anti-klepto-check`](../../tree/anti-klepto-check) branch here stays at v7.8 for history. |
+
+---
+
+## Security: do not use v5.15 or earlier
+
+**Seed Max v5.15 and every earlier release are deprecated. Upgrade to v6.0.**
+
+Up to v5.15, Seed Max kept SeedSigner 0.8.7's PSBT parser and change verification byte for byte. It therefore has every weakness that SeedSigner fixed in [0.8.8](https://github.com/SeedSigner/seedsigner/releases/tag/0.8.8), a security release. In each case a malicious or compromised coordinator (the wallet software that builds the PSBT) could make the device show a transaction as safe when it was not, and the user then had to approve it on the device.
+
+| | Severity (SeedSigner's rating) | What v5.15 and earlier did | SeedSigner advisory |
+|---|---|---|---|
+| H1 | High (single sig), Medium (multisig) | Change sent to the user's own key at a derivation path the wallet never scans was shown as verified change. The coins are not stolen, but the wallet never shows them: they are lost unless whoever chose the path tells you which path it was. | [change_derivation_path](https://github.com/SeedSigner/seedsigner/blob/dev/docs/security_advisories/0.8.8/change_derivation_path.md) |
+| M1 | Medium | Multisig: an output that claims the user's keys but pays someone else's script was shown as change. The "change" goes to the attacker. | [multisig_change_foreign_script](https://github.com/SeedSigner/seedsigner/blob/dev/docs/security_advisories/0.8.8/multisig_change_foreign_script.md) |
+| M2 | Medium | Multisig: a forged descriptor (the user's xpub plus the attacker's xpubs under the real fingerprints) marked the attacker's output "Address verified!". | [forged_multisig_descriptor](https://github.com/SeedSigner/seedsigner/blob/dev/docs/security_advisories/0.8.8/forged_multisig_descriptor.md) |
+| M3 | Medium | Multisig: change to the wallet's own keys in an order the wallet never uses (not `sortedmulti`) was shown as change. Same consequence as H1. | [multisig_change_key_order](https://github.com/SeedSigner/seedsigner/blob/dev/docs/security_advisories/0.8.8/multisig_change_key_order.md) |
+| M4 | Medium | A legacy (non-segwit) input with a false amount hid the real fee, which went to miners. | [legacy_input_amount](https://github.com/SeedSigner/seedsigner/blob/dev/docs/security_advisories/0.8.8/legacy_input_amount.md) |
+| M5 | Medium | Sats burned by an OP_RETURN output appeared on no screen. | [op_return_burn](https://github.com/SeedSigner/seedsigner/blob/dev/docs/security_advisories/0.8.8/op_return_burn.md) |
+
+H1 and M1–M5 are this project's short labels. The descriptions, ratings and fixes are SeedSigner's: read [their advisories](https://github.com/SeedSigner/seedsigner/blob/dev/docs/security_advisories/0.8.8/README.md) for the details.
+
+Every case needs a malicious or compromised coordinator **and** your approval on the device. If you used v5.15 only with PSBTs built by your own wallet software, checking every output on screen, there is no reason to think you were affected. Upgrade anyway: the device exists to catch exactly the case where the coordinator lies.
+
+**Upgrading** is just flashing the v6.0 image to the microSD. Seed Max never writes anything to the card (no *Persistent Settings*), and multisig wallets in memory live in RAM only, so nothing has to be migrated.
 
 ---
 
 ## Screens
 
-Generated from the code of this repository with SeedSigner's own screenshot generator, at the Max's 480×320 resolution: what you see is what the device draws.
+Generated from the code of this repository with SeedSigner's own screenshot generator, at the Max's 480×320 resolution: what you see is what the device draws. (These were generated with v5.15. In v6.0 the transaction review also shows SeedSigner 0.8.8's new warnings.)
 
 | | | |
 |---|---|---|
@@ -46,19 +69,28 @@ The v4 code paths (ST7796 4.0" panel, custom carrier PCB) are still in the tree 
 
 ---
 
-## What changes compared to SeedSigner 0.8.7
+## What changes compared to SeedSigner 0.8.8
 
-**The signing path is untouched.** Every file that reads the PSBT, checks change, derives keys or signs is byte-identical to SeedSigner 0.8.7 (commit `e0a80d4b`): `src/main.py`, the whole of `helpers/`, every file of `models/` except the two settings files, `views/psbt_views.py`, `seed_views.py`, `scan_views.py`, `tools_views.py`, `views/__init__.py` and `requirements.txt`. The test `tests/test_seedmax_identity.py` pins all of them by git blob id except `src/main.py`, which the `git diff` below covers. Check it yourself (no output = identical):
+**The signing path is untouched.** Every file that reads the PSBT, checks change, derives keys or signs is byte-identical to SeedSigner 0.8.8 (commit `5f7bffd4`): `src/main.py`, the whole of `helpers/`, every file of `models/` except the two settings files, `views/psbt_views.py`, `seed_views.py`, `scan_views.py`, `tools_views.py`, `views/__init__.py` and `requirements.txt`. The test `tests/test_seedmax_identity.py` pins all of them by git blob id except `src/main.py`, which the `git diff` below covers. Check it yourself (no output = identical):
 
 ```bash
 S=src/seedsigner
-git diff e0a80d4b v5.15 --stat -- src/main.py requirements.txt $S/helpers \
-  $(git ls-tree -r --name-only e0a80d4b $S/models | grep -v -E 'settings(_definition)?\.py$') \
+git diff 5f7bffd4 v6.0 --stat -- src/main.py requirements.txt $S/helpers \
+  $(git ls-tree -r --name-only 5f7bffd4 $S/models | grep -v -E 'settings(_definition)?\.py$') \
   $S/views/__init__.py $S/views/psbt_views.py $S/views/seed_views.py \
   $S/views/scan_views.py $S/views/tools_views.py
 ```
 
-The two settings files changed only to remove *Persistent Settings* and to fix some settings on the Max (see below): they store settings, they don't sign. In `psbt_screens.py` only the drawing changed: colours, the hold-to-confirm on *Approve* and *Skip verification*, the wording of the approve prompt ("Hold the button to approve this transaction"), and the *Will Send* and *Your Change* addresses, drawn whole in groups of four instead of shortened. The address drawn is the same `self.address` SeedSigner computes; only how it is drawn changed. A differential test signed 30,493 PSBT, seed and network cases with SeedSigner 0.8.7 and with Seed Max v5.15, in English and in Italian: no difference.
+SeedSigner 0.8.8 is in this repository's history: the v6.0 code is ten commits on top of SeedSigner's `0.8.8` commit, ending at `2a36c30`, the commit the image was built from. The signed `v6.0` tag points to that commit. `git log 5f7bffd4..v6.0` shows them, and `git diff 5f7bffd4 v6.0` everything Seed Max adds. The `seed-max` branch adds one more signed commit on top, with this README, `SECURITY.md`, `docs/` and `tools/`, which are not part of the image.
+
+The two settings files changed only to remove *Persistent Settings* and to fix some settings on the Max (see below): they store settings, they don't sign. In `psbt_screens.py` only the drawing changed: colours, the hold-to-confirm on *Approve* and *Skip verification* (on top of 0.8.8's own confirmation before skipping), the wording of the approve prompt ("Hold the button to approve this transaction"), and the *Will Send* and *Your Change* addresses, drawn whole in groups of four next to SeedSigner 0.8.8's status lines. The address drawn is the same one SeedSigner computes; only how it is drawn changed.
+
+How this was checked for v6.0:
+
+- **Differential tests:** 31,945 + 572 PSBT, seed and network cases signed with SeedSigner 0.8.8 and with Seed Max v6.0: no difference. A separate verification drove 3,265 complete flows per tree through the real Controller loop (Home → scan → signed QR), 1,181 of them signed, including attack PSBTs for H1 and M1–M5: no difference from 0.8.8 in English; in Italian only the texts change.
+- **Signatures rechecked independently:** 413 signatures on 379 PSBTs, with the sighash recomputed by hand, ECDSA, RFC 6979 and low-S: no error.
+- **On the device:** a bench test vector signed by v6.0 and read back in Sparrow gives the same signature as SeedSigner 0.8.8.
+- **The image:** outside `/opt/src` it is identical to the official, signed SeedSigner 0.8.8 image (see *Verify the image* below).
 
 Everything else is interface, touch, camera, battery and menus:
 
@@ -74,7 +106,8 @@ Everything else is interface, touch, camera, battery and menus:
 - **Load a seed:** Scan a SeedQR, Enter 12-word seed, Enter 24-word seed, Scan multisig descriptor, Calc 12th/24th word (SeedSigner's own tool, unchanged: after 11 or 23 words you pick the last word's free bits, or *Finalize with zeros*, which sets them to zero and adds no entropy). No Electrum seeds: SeedSigner's setting is fixed off and the entry is in no menu (SeedSigner's Electrum code is untouched).
 - **Tools:** Address explorer, Verify address, Seed builder, BIP-85 child seed (SeedSigner's own BIP-85 code, the child's words on one screen; *Load into session* then loads the child like any other seed, after a confirmation that shows child number, fingerprint and parent: RAM only, gone at power-off), Multisig coordinator. No seed from the camera's image and no random number from the device: you make the entropy yourself, with dice or a coin, or you load a seed made elsewhere.
 - **Multisig coordinator** (Tools). Builds an M-of-N P2WSH `sortedmulti` wallet (N from 2 to 5) from keys of seeds loaded on the Max and from scanned xpubs, exports the descriptor as a static QR with checksum (read by Sparrow and Nunchuk) and shows Receive #0 to compare with the other coordinator. Twin wallets and repeated keys are refused. A BIP-85 child can be one of the cosigners.
-- **Multisig wallets in memory.** Up to five wallets, from the coordinator or from a scanned descriptor, are kept in RAM. When every input of a PSBT belongs to one of them, the change is verified against it without scanning the descriptor again; if more than one wallet owns the PSBT, none is used. Otherwise everything works as in SeedSigner. A descriptor scanned for one PSBT is never inherited by a later one.
+- **Multisig wallets in memory.** Up to five wallets, from the coordinator or from a scanned descriptor, are kept in RAM. Only `sortedmulti` descriptors are kept. A wallet in memory that owns every input of a PSBT is only a **candidate**: it is used to verify the change only after SeedSigner 0.8.8's `PSBTParser.verify_multisig_descriptor()` has accepted it, exactly like a scanned descriptor. If it derives the inputs but not a change output, the device shows *Suspicious transaction* and the transaction is discarded. A descriptor accepted while signing becomes a wallet in memory; one that is refused does not. If more than one wallet owns the PSBT, none is used. A descriptor scanned for one PSBT is never inherited by a later one.
+  **Limit:** to sign an honest transfer to *another* multisig wallet that shares a key with a wallet in memory, first clear the wallet from memory (power off). Otherwise the transaction is discarded as suspicious.
 - **"One backup, two keys" warning.** If two keys of the same multisig wallet come from one backup (a BIP-85 parent and its child, two siblings, a grandchild, or the same seed twice), Seed Max says that a single backup can spend the wallet, and goes on only with a long press. It checks both the coordinator and scanned descriptors. It does **not** recognise children above index 20, 18-word children, xpubs of children derived with a passphrase, or children whose parent was never loaded on the device: in those cases a missing warning doesn't prove the keys are independent.
 - **Backing up a BIP-85 child used as a cosigner.** The child's backup is its parent: the parent's words, the parent's passphrase if it has one, the child index and the number of words. Write the index and the word count next to the parent's backup, or write down the child's own words: the parent alone can't rebuild the cosigner.
 - **Seed builder** (Tools). *12-word seed* and *24-word seed*: the entropy is typed as bits with two keys, 0 and 1, 11 per word. After each word the device shows its BIP-39 index (0000–2047) and the word, so you can check the mapping by hand against a printed list. For the last word you give 7 bits (12 words) or 3 (24 words) and the device adds the checksum with SeedSigner's own `calculate_checksum`, shown in separate boxes. A summary with indices and fingerprint, then *Load into session* after a confirmation (RAM only). *Instructions*: seven pages on doing it alone, away from eyes and cameras, writing each word on paper as soon as it is complete, and testing the seed (with the fingerprint, passphrase included) before any metal backup or funds; the methods from best to worst: two twin D20 compared (von Neumann), two or three D6 summed and rolled twice, a coin flipped twice, a single D6 (not advised, and why). *BIP-39 word list*: the 2048 words by prefix or by index, with their 11 bits.
@@ -82,11 +115,12 @@ Everything else is interface, touch, camera, battery and menus:
   Public test vectors, to check your build (never use them for real funds):
   - 12 words, fingerprint `39d92ab1`: bits `00101010011 01011101100 00011010111 01000100100 10000111101 01101011100 11011111111 10111001010 01111001110 01110111101 10100000110 0101110` → *clerk frown brain duty marble high that rich keep jeans patch frame*
   - 24 words, fingerprint `70060dd3`: *reopen birth pipe fragile lend never seven install puppy sad corn wrestle hollow focus carry diesel series breeze bulb rocket more extra inject win*
-- **Languages.** English and Italian. The Italian covers the whole Max (coordinator, wallets in memory, BIP-85, Seed builder, battery) and the SeedSigner texts its catalogue leaves in English; technical terms (Native Segwit, Mainnet, fee, input…) and some SeedSigner error messages stay in English. Translations change only the text shown: the hold-to-confirm on *Approve* and *Skip verification* is the same in both languages.
-- **Settings on one list:** Bitcoin network, Denomination, Brightness, Battery, Donate. The security-relevant settings are fixed by the build and can't be changed by the menus or by a SettingsQR: no *Persistent Settings* (nothing is ever read from or written to the microSD), message signing off, privacy and dire warnings on, passphrase offered, script type and xpub format asked where they are used. Display preferences can still change: the language (English or Italian, on the splash, for the session; a SettingsQR can't change it), the display brightness (100 / 85 / 70 / 55 %, for the session; QR codes are always shown at full brightness), QR density, scanner zoom and the QR screen's background. The touch calibration is built into the image and is no longer in Settings.
+- **Languages.** English and Italian. The Italian covers the whole Max (coordinator, wallets in memory, BIP-85, Seed builder, battery, SeedSigner 0.8.8's new warnings) and the SeedSigner texts its catalogue leaves in English; technical terms (Native Segwit, Mainnet, fee, input…) and some SeedSigner error messages stay in English. Translations change only the text shown: the hold-to-confirm on *Approve* and *Skip verification* is the same in both languages.
+- **Settings on one list:** Bitcoin network, Denomination, Brightness, Battery, Donate, Version. The security-relevant settings are fixed by the build and can't be changed by the menus or by a SettingsQR: no *Persistent Settings* (nothing is ever read from or written to the microSD), message signing off, privacy and dire warnings on, passphrase offered, script type and xpub format asked where they are used. Display preferences can still change: the language (English or Italian, on the splash, for the session; a SettingsQR can't change it), the display brightness (100 / 85 / 70 / 55 %, for the session; QR codes are always shown at full brightness), QR density, scanner zoom and the QR screen's background. The touch calibration is built into the image and is no longer in Settings. *Version* shows "Seed Max 6.0", "fork: SeedSigner 0.8.8" and the commit the image was built from.
+- **Not included from SeedSigner 0.8.8** (as in earlier Seed Max releases): message signing, entropy from a camera image, languages other than English and Italian.
 - **Own look:** a "SEED MAX" splash with language chips (EN IT, for the current session only), a night-blue palette, an animated neon-grid screensaver. No SeedSigner logo and no sponsor logos: they belong to the SeedSigner project.
 
-Tests: `tests/test_seedsigner_max*.py`, `tests/seedsigner_max_*.py`, `tests/test_seedmax_*.py` and `tests/seedmax_identity.py`, plus SeedSigner's own test suite. They include a real-time harness that drives the real screens with scripted touches.
+Tests: `tests/test_seedsigner_max*.py`, `tests/seedsigner_max_*.py`, `tests/test_seedmax_*.py` and `tests/seedmax_*.py`, plus SeedSigner's own test suite. They include a real-time harness that drives the real screens with scripted touches.
 
 ---
 
@@ -98,11 +132,11 @@ Anti-Skippy Check (formerly Anti-Klepto Check), the air-gapped verifier that che
 
 ## Status and honesty
 
-- **Experimental software built by one person.** It is tested by the author on his own device: a mainnet signing test with Seed Max and Sparrow, and device tests of Anti-Skippy Check with a Coldcard Q and Sparrow. **No human third party has audited it.** Start with a test seed and small amounts.
-- **Developed with AI assistance** (Anthropic's Claude). Commits carry `Co-Authored-By` lines. The "independent reviews" mentioned in commit messages were separate AI-agent reviews, adversarial tests and mutation testing, not human audits. Every finding is reproduced as a regression test.
-- Seed Max's signing path is SeedSigner 0.8.7's, unchanged (see the `git diff` above), and the image's operating system is SeedSigner 0.8.7's, unchanged (see *Verify the image* below).
+- **Experimental software built by one person.** It is tested by the author on his own device: for v6.0, 63 device tests (62 passed, none failed, one skipped because the verification above covers it), the bench signing vector read back in Sparrow, and earlier a mainnet signing test with Seed Max and Sparrow. **No human third party has audited it.** Start with a test seed and small amounts.
+- **Developed with AI assistance** (Anthropic's Claude). The reviews and verifications mentioned here and in commit messages were separate AI-agent reviews, differential and adversarial tests and mutation testing, not human audits. Every finding is reproduced as a regression test.
+- Seed Max's signing path is SeedSigner 0.8.8's, unchanged (see the `git diff` above), and the image's operating system is SeedSigner 0.8.8's, unchanged (see *Verify the image* below).
 
-Bug reports are welcome as issues. Report security problems **privately** through [Security › Report a vulnerability](../../security/advisories/new), not in a public issue.
+Bug reports are welcome as issues. Report security problems **privately** through [Security › Report a vulnerability](../../security/advisories/new), not in a public issue (see [`SECURITY.md`](SECURITY.md)).
 
 ---
 
@@ -125,44 +159,45 @@ Flash the image to a microSD card with `dd` or GNOME Disks.
 
 ### Verify the image
 
-A signature proves who published an image, not what is inside it. [`tools/ssmax_image_audit.py`](tools/ssmax_image_audit.py) proves what is inside: it compares a Seed Max image with the **official SeedSigner 0.8.7 image**, file by file, and shows that
+A signature proves who published an image, not what is inside it. [`tools/ssmax_image_audit.py`](tools/ssmax_image_audit.py) proves what is inside: it compares a Seed Max image with the **official SeedSigner 0.8.8 image**, file by file, and shows that
 
 - the disk layout, the boot partition, the kernel and every file of the operating system are the official ones;
 - the only directory that differs is the application, `/opt/src`;
-- with `--app-tree`, every file of `/opt/src` is exactly the file of the signed git tag, and every compiled `.pyc` really is the compilation of its `.py`.
+- with `--app-tree`, every file of `/opt/src` is exactly the file of the signed git tag, and every compiled `.pyc` really is the compilation of its `.py`;
+- `/opt/src/seedsigner/version.json`, the file SeedSigner 0.8.8's build writes with the commit it built, is accepted only if it has exactly the expected form and its commit has the same tree that is being compared.
 
-It only reads the two image files: no root rights, nothing mounted, nothing installed, no network, Python 3 standard library only.
+It only reads the two image files: no root rights, nothing mounted, nothing installed, no network, Python 3 standard library only. SeedSigner OS 0.8.8 compresses the kernel and the root filesystem with LZ4; the tool decompresses LZ4 in pure Python (it uses `python3-lz4` if it is installed, with the same result).
 
 ```bash
-# 1. the official SeedSigner 0.8.7 pi0 image: download it from
-#    https://github.com/SeedSigner/seedsigner/releases/tag/0.8.7
+# 1. the official SeedSigner 0.8.8 pi0 image: download it from
+#    https://github.com/SeedSigner/seedsigner/releases/tag/0.8.8
 #    and verify it with SeedSigner's own instructions first
-# 2. this repository at the release tag, with its signature checked
+# 2. this repository (the seed-max branch has the tool), with the tag's signature checked
 git clone https://github.com/perseo-lab/seed-max.git
-git -C seed-max tag -v v5.15
+git -C seed-max tag -v v6.0
 # 3. the audit
-python3 seed-max/tools/ssmax_image_audit.py seedsigner_os.0.8.7.pi0.img seed-max-v5.15-pi0.img \
-    --app-tree seed-max --app-rev v5.15
+python3 seed-max/tools/ssmax_image_audit.py seedsigner_os.0.8.8.pi0.img seed-max-v6.0-pi0.img \
+    --app-tree seed-max --app-rev v6.0
 echo "exit status: $?"
 ```
 
-Exit status `0` means: operating system identical to SeedSigner 0.8.7, application identical to the tag. Without `--app-tree` the tool never exits with `0`: it exits with `4` (incomplete), because the application was not compared with any source. If the tag given with `--app-rev` doesn't exist, it stops with an error (`2`) instead of comparing whatever is checked out. The bytecode check recompiles the changed `.py` files, so it needs CPython 3.12 (any 3.12.x). With another Python the tool exits with `4` and says which checks it could not run; run it in `docker run --rm -v "$PWD":/w -w /w python:3.12 python3 seed-max/tools/ssmax_image_audit.py ...` instead.
+Exit status `0` means: operating system identical to SeedSigner 0.8.8, application identical to the tag. Without `--app-tree` the tool never exits with `0`: it exits with `4` (incomplete), because the application was not compared with any source. If the tag given with `--app-rev` doesn't exist, it stops with an error (`2`) instead of comparing whatever is checked out. The bytecode check recompiles the changed `.py` files, so it needs CPython 3.12 (any 3.12.x). With another Python the tool exits with `4` and says which checks it could not run; run it in `docker run --rm -v "$PWD":/w -w /w python:3.12 python3 seed-max/tools/ssmax_image_audit.py ...` instead.
 
 What the audit does **not** verify: three subset fonts (NotoSans JP/KR/SC) are reported as different, because they are cut at build time by whatever fonttools version is installed, and the `egg-info` metadata. The fonts draw text, digits included, only when the language is Japanese, Korean or Chinese: the Max offers only English and Italian, and a SettingsQR can't change the language.
 
-**Building from source.** The images are built with [SeedSigner OS](https://github.com/SeedSigner/seedsigner-os) (the 0.8.7 checkout), with this repository and the release tag as the app source:
+**Building from source.** The images are built with [SeedSigner OS](https://github.com/SeedSigner/seedsigner-os) (the 0.8.8 checkout), with this repository as the app source:
 
 ```bash
-SS_ARGS="--pi0 --app-repo=<this repository> --app-branch=v5.15" docker compose up --force-recreate --build
+SS_ARGS="--pi0 --app-repo=<this repository> --app-branch=v6.0" docker compose up --force-recreate --build
 ```
 
-The build is deterministic in practice (fixed `SOURCE_DATE_EPOCH`, `mkfs.vfat --invariant`): two builds of the same tag give the same operating system and the same application files, which the audit above checks.
+The build is deterministic in practice (fixed `SOURCE_DATE_EPOCH`, `mkfs.vfat --invariant`): two builds of the same code give the same operating system and the same application files, which the audit above checks. One file records your own checkout: `version.json` holds the branch or tag name, the commit and the remote owner the build used. The published v6.0 image was built from commit `2a36c30`, the one the `v6.0` tag points to, on a local branch named `seedsigner-max-v6`. The audit checks that the commit named in `version.json` has exactly the tree of the tag it is given.
 
 ---
 
 ## Signing key
 
-All commits and tags are signed.
+Release tags are signed, and so is the README commit on top of each release.
 
 ```
 Ollen_47
@@ -190,6 +225,6 @@ gpg --verify docs/DONATE.txt.asc
 
 MIT, like SeedSigner. Original code © 2021 SeedSigner contributors (see [`LICENSE.md`](LICENSE.md)). Seed Max and Anti-Klepto Check (now Anti-Skippy Check) changes © 2026 Ollen_47, same license.
 
-- [SeedSigner](https://github.com/SeedSigner/seedsigner): everything this is built on.
+- [SeedSigner](https://github.com/SeedSigner/seedsigner): everything this is built on, including the 0.8.8 security fixes listed above.
 - XPT2046 read sequence after Paul Stoffregen's XPT2046_Touchscreen (MIT).
 - ILI9486 init sequence after the Linux kernel's `drm/tiny/ili9486` driver.

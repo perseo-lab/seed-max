@@ -712,7 +712,7 @@ class TestBip85SameBackup(BaseTest):
     def load(self, words, passphrase=""):
         s = Seed(words.split() if isinstance(words, str) else list(words), passphrase=passphrase)
         self.controller.storage.set_pending_seed(s)
-        return self.controller.storage.seeds[self.controller.storage.finalize_pending_seed()]
+        return self.controller.storage.finalize_pending_seed()
 
     def child_words(self, index=0, n=12, parent=None):
         return (parent or seed(self.PARENT)).get_bip85_child_mnemonic(index, n).split()

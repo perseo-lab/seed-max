@@ -102,7 +102,7 @@ def splash(detected=ALL, **kwargs):
 
 # ---------------------------------------------------------------------------------------
 def test_palette():
-    # SeedSigner 0.8.7's semantic colours: a warning must still look like a warning
+    # SeedSigner 0.8.8's semantic colours: a warning must still look like a warning
     expected = dict(WARNING_COLOR="#FFD60A", DIRE_WARNING_COLOR="#FF5700", ERROR_COLOR="#FF1B0A",
                     SUCCESS_COLOR="#30D158", INFO_COLOR="#409CFF", TESTNET_COLOR="#00F100", REGTEST_COLOR="#00CAF1")
     for name, value in expected.items():
@@ -715,10 +715,10 @@ def test_every_address_whole():
             title="Will Send (1 of 2)", amount=1234567, address=address, button_data=[ButtonOption("Next")])
         yield "Self-Transfer verified", psbt_screens.PSBTChangeDetailsScreen(
             title="Self-Transfer", amount=390, address=address, derivation_path_addr_index=4,
-            is_change_derivation_path=False, is_change_addr_verified=True, button_data=[ButtonOption("Next")])
+            is_change_derivation_path=False, render_change_as=2, button_data=[ButtonOption("Next")])
         yield "Change not verified, 2 buttons", psbt_screens.PSBTChangeDetailsScreen(
             title="Your Change", amount=733543256, address=address, is_multisig=True, derivation_path_addr_index=17,
-            is_change_addr_verified=False,
+            render_change_as=0,
             button_data=[ButtonOption("Verify multisig change"), ButtonOption("Skip verification")])
         yield "Verify Address", seed_screens.SeedAddressVerificationScreen(
             address=address, derivation_path="m/48h/0h/0h/2h", script_type="Native Segwit", sig_type="Multisig",
@@ -762,7 +762,7 @@ def test_every_address_whole():
     # outside the Max: SeedSigner's own formats
     with patch.object(hw_profile, "is_max_profile", lambda: False):
         s = psbt_screens.PSBTChangeDetailsScreen(title="Your Change", amount=1, address=addresses["main p2wpkh"],
-                                                 is_change_addr_verified=True, button_data=[ButtonOption("Next")])
+                                                 render_change_as=2, button_data=[ButtonOption("Next")])
         check(any(isinstance(c, FormattedAddress) for c in s.components), "standard profile: SeedSigner's own format")
 
 
@@ -850,7 +850,7 @@ def test_settings_fixed_on_the_max():
         view.run()
         return [b.button_label for b in seen["button_data"]]
 
-    flat = ["Bitcoin network", "Denomination display", "Brightness", "Battery", "Donate"]   # 0044: no Touch calibration; 0046: Brightness
+    flat = ["Bitcoin network", "Denomination display", "Brightness", "Battery", "Donate", "Version"]   # 0044: no Touch calibration; 0046: Brightness; v6: Version
     with patch.object(hw_profile, "has_battery_gauge", lambda: True):
         for vis in (C.VISIBILITY__GENERAL, C.VISIBILITY__ADVANCED, C.VISIBILITY__HARDWARE):
             got = labels(SettingsMenuView(visibility=vis))
@@ -866,15 +866,15 @@ def test_settings_fixed_on_the_max():
 
     # each button opens its own entry, back from an entry lands on it, the extra buttons route
     from seedsigner.views.settings_views import (SettingsEntryUpdateSelectionView, SeedMaxBrightnessView,
-                                                 BatteryInfoView, DonateView)
+                                                 BatteryInfoView, DonateView, VersionView)
     with patch.object(hw_profile, "has_battery_gauge", lambda: True):
         for i, label in enumerate(flat):
             v = SettingsMenuView()
             v.run_screen = lambda cls, i=i, **kw: i
             v.screen = MagicMock()
             dest = v.run()
-            if label in ("Brightness", "Battery", "Donate"):
-                want = {"Brightness": SeedMaxBrightnessView, "Battery": BatteryInfoView, "Donate": DonateView}[label]
+            if label in ("Brightness", "Battery", "Donate", "Version"):
+                want = {"Brightness": SeedMaxBrightnessView, "Battery": BatteryInfoView, "Donate": DonateView, "Version": VersionView}[label]
                 check(dest.View_cls is want, f"{label} -> {dest.View_cls.__name__}")
             else:
                 entry = SettingsDefinition.get_settings_entry(dest.view_args["attr_name"])
@@ -972,13 +972,13 @@ def test_tools_menu():
         b = Seed(["zoo"] * 11 + ["wrong"])
         check(not e.bip85_supported and a.bip85_supported, "Electrum seeds: no BIP-85")
         ctl.storage.seeds.extend([a, e, b])
-        for pick, want_num in ((0, 0), (1, 2)):
+        for pick, want_num in ((0, 0), (1, 2)):   # v6: the view gets the Seed itself
             picks[:] = [pick]
             with patch.object(seed_screens, "SeedSelectSeedScreen", FakeScreen):
                 dest = seedmax_tools.SeedMaxBIP85SelectSeedView().run()
             check([bt.button_label for bt in shown["button_data"]] == ["73c5da0a", b.get_fingerprint(), "Load a seed"],
                   f"parents listed, Electrum left out: {[bt.button_label for bt in shown['button_data']]}")
-            check(dest.View_cls is SeedBIP85SelectNumWordsView and dest.view_args == {"seed_num": want_num},
+            check(dest.View_cls is SeedBIP85SelectNumWordsView and dest.view_args == {"seed": ctl.storage.seeds[want_num]},
                   f"pick {pick}: BIP-85 of seed #{want_num} ({dest.view_args})")
         for odd in (3, 99, None, RET_CODE__BACK_BUTTON, RET_CODE__POWER_BUTTON):
             picks[:] = [odd]

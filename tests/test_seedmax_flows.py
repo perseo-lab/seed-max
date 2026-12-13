@@ -40,7 +40,7 @@ class TestSeedMaxFlows(FlowTest):
         self.run_sequence([
             FlowStep(seed_views.SeedOptionsView, button_data_selection=seed_views.SeedOptionsView.BIP85_CHILD_SEED),
             FlowStep(seed_views.SeedBIP85SelectNumWordsView),
-        ], initial_destination_view_args=dict(seed_num=0))
+        ], initial_destination_view_args=dict(seed=self.controller.storage.seeds[0]))
 
     def test_tools_back_to_home(self):
         from seedsigner.gui.screens.screen import RET_CODE__BACK_BUTTON
@@ -121,7 +121,7 @@ class TestSeedMaxChildWords(BaseTest):
         self.controller.storage.set_pending_seed(seed)
         self.controller.storage.finalize_pending_seed()
         return Destination(seed_views.SeedWordsView, view_args=dict(
-            seed_num=0, page_index=0, bip85_data=dict(child_index=index, num_words=num_words)))
+            seed=self.controller.storage.seeds[0], page_index=0, bip85_data=dict(child_index=index, num_words=num_words)))
 
     def test_all_words_on_one_screen_then_on(self):
         for num_words, pages in ((12, 3), (24, 6)):
@@ -179,7 +179,7 @@ class TestSeedMaxChildWords(BaseTest):
         from seedsigner.views import seedmax_bip85
         from seedsigner.gui.screens import seed_screens
         self.child(12)
-        view = seed_views.SeedWordsView(seed_num=0, page_index=0)
+        view = seed_views.SeedWordsView(seed=self.controller.storage.seeds[0], page_index=0)
         assert not seedmax_bip85.applies(view, seed_screens.SeedWordsScreen)
 
 
@@ -194,7 +194,7 @@ class TestSeedMaxChildLoad(TestSeedMaxChildWords):
     def _child_dest(self, num_words, index, seed_num=0):
         from seedsigner.views.view import Destination
         return Destination(seed_views.SeedWordsView, view_args=dict(
-            seed_num=seed_num, page_index=0, bip85_data=dict(child_index=index, num_words=num_words)))
+            seed=self.controller.storage.seeds[seed_num], page_index=0, bip85_data=dict(child_index=index, num_words=num_words)))
 
     def to_confirm(self, num_words=12, index=0, seed_num=0):
         from seedsigner.gui.screens.seedmax_words import SeedMaxChildWordsScreen
@@ -207,7 +207,7 @@ class TestSeedMaxChildLoad(TestSeedMaxChildWords):
         """ the confirmation screen; returns (destination, screen kwargs) """
         from seedsigner.views.seedmax_bip85 import SeedMaxBIP85LoadView
         seen = {}
-        view = SeedMaxBIP85LoadView(seed_num=seed_num, child_index=index, num_words=num_words)
+        view = SeedMaxBIP85LoadView(seed=self.controller.storage.seeds[seed_num], child_index=index, num_words=num_words)
         view.run_screen = lambda cls, **kw: (seen.update(kw), answer)[1]
         return view.run(), seen
 
@@ -272,7 +272,7 @@ class TestSeedMaxChildLoad(TestSeedMaxChildWords):
             self.controller.storage.seeds[:] = self.controller.storage.seeds[:1]
             self.load()
             self.finalize()
-            view = seed_views.SeedOptionsView(seed_num=1)
+            view = seed_views.SeedOptionsView(seed=self.controller.storage.seeds[1])
             view.run_screen = lambda cls, **kw: RET_CODE__BACK_BUTTON
             dest = view.run()
             assert dest.View_cls.__name__ not in ("PSBTOverviewView", "SeedExportXpubScriptTypeView",
@@ -284,13 +284,13 @@ class TestSeedMaxChildLoad(TestSeedMaxChildWords):
         dest = self.finalize()
         seeds = self.controller.storage.seeds
         assert len(seeds) == 2 and seeds[1].mnemonic_list == self.CHILD0
-        assert dest.View_cls is seed_views.SeedOptionsView and dest.view_args == {"seed_num": 1}
+        assert dest.View_cls is seed_views.SeedOptionsView and dest.view_args == {"seed": self.controller.storage.seeds[1]}
         assert dest.clear_history
         # the same child again: no duplicate, its own options open
         self.load()
         dest = self.finalize()
         assert len(self.controller.storage.seeds) == 2
-        assert dest.view_args == {"seed_num": 1}
+        assert dest.view_args == {"seed": self.controller.storage.seeds[1]}
         # another index or length: another seed
         self.load(24, 3)
         self.finalize()

@@ -1,6 +1,6 @@
 """
 Seed Max: the Tools menu of the Max (0037). The Home's Tools button
-opens this View on the Max; SeedSigner's ToolsMenuView (pinned to 0.8.7) stays as it is.
+opens this View on the Max; SeedSigner's ToolsMenuView (pinned to 0.8.8) stays as it is.
 
 * Address explorer, Verify address: the same destinations as in SeedSigner's Tools.
 * No "New seed" from a photo or from D6 dice.
@@ -97,6 +97,6 @@ class SeedMaxBIP85SelectSeedView(View):
             return Destination(BackStackView)
         if selected < len(parents):
             from seedsigner.views.seed_views import SeedBIP85SelectNumWordsView
-            return Destination(SeedBIP85SelectNumWordsView, view_args={"seed_num": parents[selected][0]})
+            return Destination(SeedBIP85SelectNumWordsView, view_args={"seed": parents[selected][1]})
         from seedsigner.views.seed_views import LoadSeedView
         return Destination(LoadSeedView)

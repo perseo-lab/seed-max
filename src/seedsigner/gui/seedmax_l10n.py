@@ -3,7 +3,7 @@ Seed Max (0050): the Max's own translations.
 
 SeedSigner's texts are translated by gettext catalogs that live in the pinned
 seedsigner-translations submodule: the Max can't add its own texts there, and the Italian
-catalog of 0.8.7 leaves many of SeedSigner's texts in English. So the Max keeps a table
+catalog of 0.8.8 leaves many of SeedSigner's texts in English. So the Max keeps a table
 of its own (gui/seedmax_strings.py): plain text in the reviewed tree, one dict per
 language, English text -> translation.
 
@@ -18,7 +18,7 @@ What this can and cannot do:
   back from the catalogs as before: no partial match, no pattern;
 * only the text shown changes: nothing here touches seeds, keys, PSBTs or what is signed.
   The Max's Views never decide on a translated text (a choice is an index or a
-  ButtonOption, compared by its English label). SeedSigner 0.8.7 does in two places, each
+  ButtonOption, compared by its English label). SeedSigner 0.8.8 does in two places, each
   time comparing a text with the same `_()` call that made it: the unit "btc" in
   "Transaction Math" (psbt_screens.py) and the label "Verify addr" (seed_views.py). So the units are never keys of the table, and the tests say so;
 * the keys are checked by the tests: none is a BIP-39 word as the wordlist has it (lower

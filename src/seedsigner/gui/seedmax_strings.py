@@ -3,7 +3,7 @@ Seed Max (0050): the Max's own translation table, used by gui/seedmax_l10n.py.
 
 One dict per language: the English text exactly as the code has it -> its translation.
 Italian only: the texts the Max adds or shows on its own screens, the texts of SeedSigner
-0.8.7 that its Italian catalog leaves in English, and a few of its translations that say
+0.8.8 that its Italian catalog leaves in English, and a few of its translations that say
 something else ("Cancel", "Will Send", "Done"...). Placeholders ({}, {name}) are kept as
 they are. A text that is not here is translated by SeedSigner's catalogs, as before.
 """
@@ -351,6 +351,68 @@ ITALIAN = {
     "Cannot access camera": "Fotocamera non raggiungibile",
     "Disconnect power and check for a loose camera connection.":
         "Togli l'alimentazione e controlla il collegamento della fotocamera.",
+
+    # v6: the texts new in SeedSigner 0.8.8 (transaction checks, change, OP_RETURN, fee, descriptor, version)
+    "Transaction Problem": "Problema nella transazione",
+    "Likely an Attack!": "Probabile attacco!",
+    "High Fee!": "Commissione alta!",
+    "This transaction has a fee higher than {}%% of the total output value (excluding change).":
+        "La commissione di questa transazione supera il {}%% del totale inviato (resto escluso).",
+    "Proceed anyway": "Prosegui comunque",
+    "Unverified Change": "Resto non verificato",
+    "Unverified Self-Transfer": "Auto-trasferimento non verificato",
+    "This address can't be verified as yours unless you scan your descriptor.":
+        "Senza scansionare il tuo descriptor non si può verificare che questo indirizzo sia tuo.",
+    "Distant Address": "Indirizzo lontano",
+    "Distant index {}": "Indice lontano {}",
+    "Funds return to an address far beyond the ones being spent. Your wallet may not find them.":
+        "I fondi tornano a un indirizzo con indice molto più alto di quelli da cui spendi. Il tuo wallet potrebbe non trovarli.",
+    "Wrong Descriptor": "Descriptor sbagliato",
+    "Descriptor Mismatch": "Descriptor non corrispondente",
+    "This descriptor is not for the wallet this transaction spends from.": "Questo descriptor non è del wallet da cui spende la transazione.",
+    "The descriptor matches the transaction's inputs, but not its {} address.":
+        "Il descriptor corrisponde agli input della transazione, ma non al suo indirizzo di {}.",
+    "The transaction's change/self-transfer output is not going back to your wallet.":
+        "L'output di resto o di auto-trasferimento non torna al tuo wallet.",
+    "Unsupported Descriptor": "Descriptor non supportato",
+    "This device can't verify addresses with this descriptor.": "Con questo descriptor il dispositivo non può verificare gli indirizzi.",
+    "Seed Can't Sign": "Il seed non può firmare",
+    "None of the inputs in this transaction are controlled by this seed.": "Nessun input di questa transazione è controllato da questo seed.",
+    "Select a different seed": "Scegli un altro seed",
+    "Unsafe Derivation Path": "Percorso di derivazione non sicuro",
+    "{}\nfailed our safety checks.": "{}\nnon ha superato i controlli di sicurezza.",
+    "Inputs from multiple wallets: cannot complete verification for this script type.":
+        "Input di più wallet: con questo tipo di script la verifica non si può completare.",
+    "This transaction claims taproot and non-taproot keys for the same script.":
+        "La transazione dichiara chiavi taproot e non taproot per lo stesso script.",
+    "This transaction claims too many keys for one of its outputs.": "La transazione dichiara troppe chiavi per uno dei suoi output.",
+    "This transaction has an output whose keys are not properly sorted. BIP-67 compliance is required.":
+        "Un output della transazione ha le chiavi in ordine non corretto. È richiesto l'ordine BIP-67.",
+    "This transaction incorrectly claims that one of its inputs belongs to this seed.":
+        "La transazione dichiara a torto che uno dei suoi input appartiene a questo seed.",
+    "This transaction is missing required data for one of its inputs.": "Alla transazione mancano dati necessari per uno dei suoi input.",
+    "This transaction left out a script that one of its inputs needs.": "La transazione non contiene uno script necessario a uno dei suoi input.",
+    "This transaction misrepresents where one of its outputs pays.": "La transazione dichiara il falso sulla destinazione di uno dei suoi output.",
+    "This transaction misrepresents which keys own an input.": "La transazione dichiara il falso sulle chiavi che possiedono un input.",
+    "This transaction needs a taproot script path signature.": "La transazione richiede una firma taproot di tipo script path.",
+    "This transaction supplied an extra script for one of its inputs.": "La transazione contiene uno script in più per uno dei suoi input.",
+    "This transaction supplied the wrong script for one of its inputs.": "La transazione contiene lo script sbagliato per uno dei suoi input.",
+    "This transaction uses a key of yours that this device will not sign with.":
+        "La transazione usa una tua chiave con cui questo dispositivo non firma.",
+    "This transaction's OP_RETURN data is malformed.": "I dati OP_RETURN della transazione sono malformati.",
+    "This transaction's input amounts cannot be verified, so its fee cannot be trusted.":
+        "Gli importi degli input non si possono verificare: la commissione mostrata non è affidabile.",
+    "This transaction's outputs send more than its inputs provide.": "Gli output della transazione inviano più di quanto forniscono gli input.",
+    "This transaction burns these sats in OP_RETURN outputs. They can never be spent.":
+        "Questa transazione brucia questi sats in output OP_RETURN. Non potranno mai più essere spesi.",
+    "burned": "bruciati",
+    "burns {} sats": "brucia {} sats",
+    "{} bytes not shown": "{} byte non mostrati",
+    "(no data)": "(nessun dato)",
+    "Collecting entropy frames": "Raccolta dei fotogrammi di entropia",
+    "Entropy collection failed. Expected {expected} preview frames, got {actual}":
+        "Raccolta dell'entropia non riuscita. Attesi {expected} fotogrammi, ricevuti {actual}",
+    "Version": "Versione",
 }
 
 TABLES = {"it": ITALIAN}

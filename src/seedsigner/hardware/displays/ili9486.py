@@ -5,7 +5,8 @@ touch, plugs straight onto the Raspberry Pi header).
 Part of the "SeedSigner Max" modification (v5). These boards do not wire the ILI9486's
 own SPI interface: a converter turns the SPI stream into its 16-bit parallel bus. Two
 consequences, both handled here as in the Linux driver for the same board
-(drivers/gpu/drm/tiny/ili9486.c, "waveshare,rpi-lcd-35"):
+(drivers/gpu/drm/tiny/ili9486.c, "waveshare,rpi-lcd-35"; used only as a reference for
+the hardware's behavior, no code is taken from it):
 - every command and every parameter is a 16-bit word: (0x00, byte), D/C low for the
   command and high for its parameters;
 - pixel data is RGB565, which is 16 bits per pixel anyway: big-endian words.

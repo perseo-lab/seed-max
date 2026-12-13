@@ -12,9 +12,14 @@ Seed Max (0042): multisig wallets kept in memory.
   choice but Back on SeedSigner's "Descriptor Loaded" screen (Home scan, PSBT change check,
   address checks; the Controller calls remember() after that screen).
 * Signing: when a PSBT is loaded and EVERY input is strictly a wallet's input (see
-  input_belongs()), that one wallet is loaded for SeedSigner's change check. Otherwise
-  nothing is loaded and SeedSigner works as it always did. The signing code (psbt_views.py,
-  psbt_parser.py) is unchanged: the Controller's psbt setter calls wallet_for_psbt().
+  input_belongs()), that one wallet is only a candidate. When SeedSigner's parser is ready,
+  the Controller passes it to SeedSigner's own PSBTParser.verify_multisig_descriptor()
+  (supported form, inputs, every change output), exactly as a scanned descriptor; only if
+  it passes is it loaded and recorded by the parser as verified. If it derives the inputs
+  but not a change output, the transaction ends on SeedSigner's "Address Verification
+  Failed" (see change_mismatch_destination()). Any other refusal loads nothing and
+  SeedSigner asks for the descriptor as it always does. The signing code (psbt_views.py,
+  psbt_parser.py) is unchanged: see the Controller's psbt and psbt_parser setters.
 * 0043 (cross review): a wallet of the list has N different keys, each with
   its origin and the standard /<0;1>/* branches; two wallets with the same keys, or shown
   with the same fingerprints, are never in memory together ("twins": a hostile PSBT could
@@ -109,7 +114,8 @@ NOT_MULTISIG, NO_ORIGIN, NOT_STANDARD, REPEATED_KEY = "not_multisig", "no_origin
 def why_not_a_wallet(descriptor) -> Optional[str]:
     """
     None if the descriptor can be a wallet of the list, else why not:
-      * NOT_MULTISIG: not a basic multisig (or taproot);
+      * NOT_MULTISIG: not a basic multisig, taproot, or a form SeedSigner 0.8.8 does not
+        verify (only sortedmulti);
       * NO_ORIGIN: a key without its origin, or with fingerprint 00000000;
       * NOT_STANDARD: a key that is not xpub/<0;1>/* (0043: other branches or steps after
         the xpub give a wallet with the same receive addresses as the standard one);
@@ -133,6 +139,10 @@ def why_not_a_wallet(descriptor) -> Optional[str]:
             derived = descriptor.derive(0, branch_index=branch)
             if len({k.get_public_key().sec() for k in derived.keys}) != n:
                 return REPEATED_KEY
+        # v6: only the forms SeedSigner 0.8.8 can verify (sortedmulti), whoever calls remember()
+        from seedsigner.helpers import embit_utils
+        if not embit_utils.is_supported_multisig_descriptor(descriptor):
+            return NOT_MULTISIG
         return None
     except Exception:
         return NOT_MULTISIG
@@ -270,7 +280,8 @@ def input_belongs(descriptor: Descriptor, inp) -> bool:
 
 def wallet_for_psbt(controller, psbt) -> Optional[Descriptor]:
     """
-    The descriptor of the one wallet in memory to which EVERY input of the PSBT belongs.
+    The descriptor of the one wallet in memory to which EVERY input of the PSBT belongs: a
+    candidate only, see the Controller's psbt_parser setter.
     None with more than one such wallet, and (0043) when another wallet in memory has the
     same keys as that wallet: remember() doesn't keep such twins, this is a second lock.
     A PSBT with a huge number of derivations loads nothing (the check runs while the
@@ -291,6 +302,20 @@ def wallet_for_psbt(controller, psbt) -> Optional[Descriptor]:
     except Exception:
         return None
     return owner.descriptor
+
+
+def change_mismatch_destination(psbt_parser, change_num: int) -> Destination:
+    """
+    v6 (SeedSigner 0.8.8): where the flow goes when the wallet in memory derives the PSBT's
+    inputs but not one of its change outputs. The same destination that SeedSigner's
+    VerifyMultisigWalletDescriptorView returns for a scanned descriptor: the transaction is
+    discarded, no Back.
+    """
+    from seedsigner.models.psbt_parser import PSBTParser
+    from seedsigner.views.psbt_views import PSBTAddressVerificationFailedView
+    change_data = psbt_parser.get_change_data(change_num)
+    is_change = PSBTParser.is_change_branch(change_data["verified_derivation_path"])
+    return Destination(PSBTAddressVerificationFailedView, view_args=dict(is_change=is_change), clear_history=True)
 
 
 def own_keys(controller, wallet: MultisigWallet, network: str) -> list:
@@ -358,7 +383,7 @@ class SeedMaxSeedsMenuView(View):
             return Destination(BackStackView)
         if selected < len(seeds):
             from seedsigner.views.seed_views import SeedOptionsView
-            return Destination(SeedOptionsView, view_args={"seed_num": selected})
+            return Destination(SeedOptionsView, view_args={"seed": seeds[selected]})
         if selected < len(seeds) + len(store):
             return Destination(SeedMaxWalletView, view_args={"wallet_num": selected - len(seeds)})
         if button_data[selected] == self.LOAD:
@@ -419,6 +444,11 @@ class SeedMaxScanDescriptorView(ScanWalletDescriptorView):
     def run(self):
         self.controller.multisig_wallet_descriptor = None
         destination = super().run()
+        if destination.View_cls.__name__ == "VerifyMultisigWalletDescriptorView":
+            # v6 (SeedSigner 0.8.8): a scanned descriptor first goes through SeedSigner's
+            # own check (its form; against the PSBT when one is being reviewed). Run it
+            # here: what it refuses is refused, with SeedSigner's own view.
+            destination = destination.View_cls().run()
         descriptor = self.controller.multisig_wallet_descriptor
         if destination.View_cls.__name__ != "MultisigWalletDescriptorView" or descriptor is None:
             return destination

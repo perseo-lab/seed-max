@@ -3,7 +3,7 @@ Seed Max 0034: the seed words typed on the AKC keyboard and reviewed all togethe
 
 The seed path is security code: what SeedSigner builds the seed from must be exactly the
 words the user typed and saw in the review. Checked end to end with the real
-SeedMnemonicEntryView (identical to SeedSigner 0.8.7), the real word screen driven by taps
+SeedMnemonicEntryView (identical to SeedSigner 0.8.8), the real word screen driven by taps
 at screen coordinates, and the Controller's own back-stack rules:
 
 * hundreds of random 12- and 24-word mnemonics typed correctly;

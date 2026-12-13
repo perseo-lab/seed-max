@@ -1,7 +1,7 @@
 """
 Seed Max (0034): runs the AKC-style word entry (gui/screens/seedmax_words.py) in place of
 SeedSigner's SeedMnemonicEntryScreen, without changing SeedMnemonicEntryView (pinned to
-SeedSigner 0.8.7 by tests/test_seedmax_identity.py).
+SeedSigner 0.8.8 by tests/test_seedmax_identity.py).
 
 `View.run_screen()` calls `run()` here only for SeedMnemonicEntryView on the Max profile.
 What goes back to the View is exactly what SeedSigner's screen could return: a word of the

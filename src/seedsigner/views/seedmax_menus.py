@@ -1,6 +1,6 @@
 """
 Seed Max: menus of SeedSigner's Views that the Max shows differently, without changing
-those Views (tools_views.py and seed_views.py stay pinned to SeedSigner 0.8.7).
+those Views (tools_views.py and seed_views.py stay pinned to SeedSigner 0.8.8).
 
 `View.run_screen()` hands these menus here. The screen gets the list without the hidden
 entries; the index the user picks is translated back to the View's own list, so the View

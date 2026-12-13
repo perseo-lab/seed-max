@@ -54,6 +54,9 @@ def wallet_psbt(desc, inputs=((0, 5),), change=(1, 3), other_inputs=(), change_d
         if utxo:
             scope.witness_utxo = TransactionOutput(50000, derived.script_pubkey())
         scope.witness_script = derived.witness_script()
+        if d.sh:
+            # v6: SeedSigner 0.8.8 refuses an input that commits to a redeem script it does not supply
+            scope.redeem_script = derived.redeem_script()
         for k in d.keys:
             child = k.key.derive([branch, index])
             scope.bip32_derivations[child.key] = DerivationPath(k.origin.fingerprint, list(k.origin.derivation) + [branch, index])
@@ -116,13 +119,16 @@ class TestStore(BaseTest):
         body = BENCH_DESCRIPTOR.split("#")[0]
         nested = "sh(" + body.replace("/2h]", "/1h]") + ")"
         expected = {body: "2 of 3 · 73c5 3f63 b868",
-                    body.replace("sortedmulti", "multi"): "2 of 3 · 73c5 3f63 b868 · P2WSH · multi",
-                    nested: "2 of 3 · 73c5 3f63 b868 · P2SH-P2WSH",
-                    nested.replace("sortedmulti", "multi"): "2 of 3 · 73c5 3f63 b868 · P2SH-P2WSH · multi"}
+                    nested: "2 of 3 · 73c5 3f63 b868 · P2SH-P2WSH"}
         for text, label in expected.items():
             self.controller.seedmax_wallets = []
             assert mw.remember(self.controller, Descriptor.from_string(text))[0] == mw.ADDED
             assert mw.wallets(self.controller)[0].label == label
+        # v6: multi() is never kept (SeedSigner 0.8.8 verifies only sortedmulti)
+        for text in (body.replace("sortedmulti", "multi"), nested.replace("sortedmulti", "multi")):
+            self.controller.seedmax_wallets = []
+            assert mw.remember(self.controller, Descriptor.from_string(text))[0] != mw.ADDED
+            assert mw.wallets(self.controller) == []
 
     def test_nested_multisig_kept(self):
         a, b = (bip32.HDKey.from_seed(seed(w).seed_bytes) for w in (SEED_A, SEED_B))
@@ -175,11 +181,18 @@ class TestSigning(BaseTest):
         psbt = wallet_psbt(bench(), inputs=((0, 5), (1, 2)))
         self.controller.multisig_wallet_descriptor = None
         self.controller.psbt = psbt
+        # v6 (SeedSigner 0.8.8): until SeedSigner's parser has verified it, the wallet is
+        # only a candidate: nothing is loaded
+        assert self.controller.multisig_wallet_descriptor is None
+        assert self.controller._seedmax_psbt_wallet is mw.wallets(self.controller)[0].descriptor
+        # SeedSigner's own parser and descriptor check, unchanged, with the seed A signing
+        self.controller.psbt_seed = seed(SEED_A)
+        self.controller.psbt_parser = PSBTParser(psbt, seed(SEED_A), MAIN)
+        parser = self.controller.psbt_parser
         loaded = self.controller.multisig_wallet_descriptor
         assert loaded is mw.wallets(self.controller)[0].descriptor
-        # SeedSigner's own parser and change check, unchanged, with the seed A signing
-        parser = PSBTParser(psbt, seed(SEED_A), MAIN)
         assert parser.is_multisig and parser.num_change_outputs == 1
+        assert parser.verified_multisig_descriptor is loaded
         assert parser.verify_multisig_output(loaded, change_num=0) is True
 
     def test_change_to_another_wallet_fails_the_check(self):
@@ -192,11 +205,18 @@ class TestSigning(BaseTest):
         other = descriptor(2, SEED_A, SEED_B, SEED_D)
         psbt = wallet_psbt(bench(), change_desc=other)
         self.controller.psbt = psbt
-        loaded = self.controller.multisig_wallet_descriptor
-        assert loaded is mw.wallets(self.controller)[0].descriptor
-        parser = PSBTParser(psbt, seed(SEED_A), MAIN)
+        wallet = mw.wallets(self.controller)[0].descriptor
+        assert self.controller._seedmax_psbt_wallet is wallet
+        self.controller.psbt_seed = seed(SEED_A)
+        self.controller.psbt_parser = PSBTParser(psbt, seed(SEED_A), MAIN)
+        parser = self.controller.psbt_parser
         assert parser.num_change_outputs == 1
-        assert parser.verify_multisig_output(loaded, change_num=0) is False
+        # v6: SeedSigner's verify_multisig_descriptor() refused it on the change: nothing is
+        # loaded or recorded as verified, and the failure is kept for the Controller's loop
+        assert self.controller.multisig_wallet_descriptor is None
+        assert parser.verified_multisig_descriptor is None
+        assert self.controller._seedmax_change_mismatch == (parser, 0)
+        assert parser.verify_multisig_output(wallet, change_num=0) is False
 
     def test_change_check_screens(self):
         """ through SeedSigner's own PSBTChangeDetailsView: verified with the wallet in memory;
@@ -211,14 +231,25 @@ class TestSigning(BaseTest):
             mw.remember(self.controller, bench())
             self.controller.psbt = wallet_psbt(bench(), change_desc=change_desc)
             self.controller.psbt_seed = seed(SEED_A)
-            self.controller.psbt_parser = PSBTParser(self.controller.psbt, seed(SEED_A), MAIN)
-            seen = {}
-            with patch.object(View, "run_screen", lambda view, cls, **kw: seen.update(kw) or 0):
-                d = psbt_views.PSBTChangeDetailsView(change_address_num=0).run()
             if expect:
-                assert seen["is_change_addr_verified"] is True and d.View_cls is not psbt_views.PSBTAddressVerificationFailedView
+                from seedsigner.gui.screens.psbt_screens import PSBTChangeDetailsScreen
+                self.controller.psbt_parser = PSBTParser(self.controller.psbt, seed(SEED_A), MAIN)
+                seen = {}
+                with patch.object(View, "run_screen", lambda view, cls, **kw: seen.update(kw) or 0):
+                    d = psbt_views.PSBTChangeDetailsView(change_address_num=0).run()
+                assert seen["render_change_as"] == PSBTChangeDetailsScreen.RENDER_CHANGE_AS__VERIFIED
+                assert [b.button_label for b in seen["button_data"]] == ["Next"]
+                assert d.View_cls is not psbt_views.PSBTAddressVerificationFailedView
             else:
-                assert d.View_cls is psbt_views.PSBTAddressVerificationFailedView
+                # v6: through the Controller's loop, right after the view that parsed the
+                # PSBT: SeedSigner's failure view, then Home; the transaction is discarded
+                FlowTest.run_sequence(self, [
+                    FlowStep(psbt_views.PSBTOverviewView, screen_return_value=0),
+                    FlowStep(psbt_views.PSBTAddressVerificationFailedView, screen_return_value=0),
+                    FlowStep(MainMenuView),
+                ])
+                assert self.controller.psbt is None and self.controller.psbt_parser is None
+                assert self.controller._seedmax_change_mismatch is None
 
     def test_review_attack_script_of_another_wallet_in_memory(self):
         """
@@ -256,17 +287,14 @@ class TestSigning(BaseTest):
             assert W.owns(inp), "the attack fools embit's owns()"
             self.controller.psbt = psbt
             assert self.controller.multisig_wallet_descriptor is None
+            assert self.controller._seedmax_psbt_wallet is None, "the Max's own lock still holds"
             if SEED_A in W_words:
-                self.controller.psbt_seed = seed(SEED_A)
-                self.controller.psbt_parser = PSBTParser(psbt, seed(SEED_A), MAIN)
-                seen = {}
-                with patch.object(View, "run_screen", lambda view, cls, **kw: seen.update(kw) or 0):
-                    psbt_views.PSBTChangeDetailsView(change_address_num=0).run()
-                assert not seen["is_change_addr_verified"]
-                # (SeedSigner's view renames its class-level button to "Verify multisig addr" for a
-                # self-transfer, and the rename stays for later tests: compare the start)
-                labels = [b.button_label for b in seen["button_data"]]
-                assert len(labels) == 2 and labels[0].startswith("Verify multisig") and labels[1] == "Skip verification"
+                # v6: SeedSigner 0.8.8 itself now refuses this PSBT while parsing it (the
+                # input's script is not the one its scriptPubKey commits to)
+                from seedsigner.models.psbt_parser import PSBTVerificationError
+                import pytest
+                with pytest.raises(PSBTVerificationError):
+                    PSBTParser(psbt, seed(SEED_A), MAIN)
 
     def test_input_checks_one_by_one(self):
         X = bench()
@@ -310,6 +338,7 @@ class TestSigning(BaseTest):
             self.controller.multisig_wallet_descriptor = None
             self.controller.psbt = psbt
             assert self.controller.multisig_wallet_descriptor is None, name
+            assert self.controller._seedmax_psbt_wallet is None, name
 
     def test_a_loaded_descriptor_is_kept_only_for_its_transaction(self):
         """ 0043: was "never replaced" in 0042; a new transaction starts clean """
@@ -322,8 +351,8 @@ class TestSigning(BaseTest):
         assert self.controller.multisig_wallet_descriptor is mine
         self.controller.psbt = None
         self.controller.psbt = wallet_psbt(bench(), inputs=((0, 7),))   # another tx
-        assert self.controller.multisig_wallet_descriptor is bench() or \
-            mw.wallet_identity(self.controller.multisig_wallet_descriptor) == mw.wallet_identity(bench())
+        assert self.controller.multisig_wallet_descriptor is None       # v6: dropped; the wallet is a candidate again
+        assert mw.wallet_identity(self.controller._seedmax_psbt_wallet) == mw.wallet_identity(bench())
 
     def test_single_sig_psbt_and_standard_profile(self):
         from unittest.mock import patch
@@ -332,15 +361,20 @@ class TestSigning(BaseTest):
         with patch.object(hw_profile, "is_max_profile", lambda: False):
             self.controller.psbt = wallet_psbt(bench())
         assert self.controller.multisig_wallet_descriptor is None
+        assert self.controller._seedmax_psbt_wallet is None
         self.controller.psbt = None
         assert self.controller.psbt is None
 
     def test_home_unloads_but_keeps_the_wallets(self):
         mw.remember(self.controller, bench())
+        from seedsigner.models.psbt_parser import PSBTParser
         self.controller.psbt = wallet_psbt(bench())
+        self.controller.psbt_seed = seed(SEED_A)
+        self.controller.psbt_parser = PSBTParser(self.controller.psbt, seed(SEED_A), MAIN)
         assert self.controller.multisig_wallet_descriptor is not None
         FlowTest.run_sequence(self, [FlowStep(MainMenuView)])
         assert self.controller.multisig_wallet_descriptor is None and self.controller.psbt is None
+        assert self.controller._seedmax_psbt_wallet is None and self.controller.psbt_parser is None
         assert len(mw.wallets(self.controller)) == 1
 
     def stop_test(self):
@@ -369,7 +403,7 @@ class TestMenus(FlowTest):
                     break
                 dests.append(mw.SeedMaxSeedsMenuView().run())
         assert [b.button_label for b in shown["button_data"]] == ["73c5da0a", "2 of 3 · 73c5 3f63 b868", "Load a seed", "Scan multisig descriptor"]
-        assert dests[0].View_cls is seed_views.SeedOptionsView and dests[0].view_args == {"seed_num": 0}
+        assert dests[0].View_cls is seed_views.SeedOptionsView and dests[0].view_args == {"seed": self.controller.storage.seeds[0]}
         assert dests[1].View_cls is mw.SeedMaxWalletView and dests[1].view_args == {"wallet_num": 0}
         assert dests[2].View_cls is seed_views.LoadSeedView
         assert dests[3].View_cls is mw.SeedMaxScanDescriptorView
@@ -524,7 +558,7 @@ class TestMenus(FlowTest):
         # full also when "Add wallet" is reached another way
         from unittest.mock import patch
         from seedsigner.views.view import View
-        self.controller.multisig_wallet_descriptor = Descriptor.from_string(BENCH_DESCRIPTOR.replace("sortedmulti", "multi").split("#")[0])
+        self.controller.multisig_wallet_descriptor = Descriptor.from_string(BENCH_DESCRIPTOR.replace("/2h]", "/1h]").split("#")[0])
         with patch.object(View, "run_screen", lambda view, cls, **kw: 0):
             d = mw.SeedMaxAddWalletView().run()
         assert d.View_cls is ErrorView and "5 multisig wallets" in d.view_args["text"]
@@ -538,6 +572,7 @@ class TestMenus(FlowTest):
         self.run_sequence([
             FlowStep(MainMenuView, button_data_selection=MainMenuView.SCAN),
             FlowStep(scan_views.ScanView, before_run=scan),
+            FlowStep(seed_views.VerifyMultisigWalletDescriptorView, is_redirect=True),   # v6: SeedSigner 0.8.8 checks the descriptor first
             FlowStep(seed_views.MultisigWalletDescriptorView, screen_return_value=RET_CODE__BACK_BUTTON),
             FlowStep(MainMenuView),
         ])
@@ -545,6 +580,7 @@ class TestMenus(FlowTest):
         self.run_sequence([
             FlowStep(MainMenuView, button_data_selection=MainMenuView.SCAN),
             FlowStep(scan_views.ScanView, before_run=scan),
+            FlowStep(seed_views.VerifyMultisigWalletDescriptorView, is_redirect=True),   # v6: SeedSigner 0.8.8 checks the descriptor first
             FlowStep(seed_views.MultisigWalletDescriptorView, screen_return_value=0),
             FlowStep(MainMenuView),
         ])
@@ -582,7 +618,10 @@ class TestTwins(BaseTest):
         for kind in ("sh(wsh({}))", "sh({})", "wsh({})".replace("{}", "{}")):
             d = twin(kind)
             if kind == "wsh({})":
+                # v6: a multi() twin is not even a wallet (SeedSigner 0.8.8 verifies only sortedmulti)
                 d = Descriptor.from_string(BODY.replace("sortedmulti", "multi"))
+                assert mw.remember(self.controller, d)[0] not in (mw.ADDED, mw.EXISTING), kind
+                continue
             assert mw.remember(self.controller, d) == (mw.CLASH, 0), kind
         assert mw.remember(self.controller, descriptor(3, SEED_A, SEED_B, SEED_C)) == (mw.CLASH, 0)
         # the same keys declared under other fingerprints: same key set, a twin
@@ -609,6 +648,7 @@ class TestTwins(BaseTest):
             self.controller.multisig_wallet_descriptor = None
             self.controller.psbt = wallet_psbt(owner)
             assert self.controller.multisig_wallet_descriptor is None
+            assert self.controller._seedmax_psbt_wallet is None
 
     def test_red_team_attack_through_the_controller_loop(self):
         """ the e2e attack of the red team: a real X input described as the nested twin's,
@@ -645,7 +685,9 @@ class TestTwins(BaseTest):
             FlowStep(seed_views.LoadMultisigWalletDescriptorView),
         ])
         change = [kw for name, kw in seen if name == "PSBTChangeDetailsScreen"][0]
-        assert change["is_change_addr_verified"] is False and len(change["button_data"]) == 2
+        from seedsigner.gui.screens.psbt_screens import PSBTChangeDetailsScreen
+        assert change["render_change_as"] != PSBTChangeDetailsScreen.RENDER_CHANGE_AS__VERIFIED and len(change["button_data"]) == 2
+        assert self.controller.psbt_parser.verified_multisig_descriptor is None
 
     def stop_test(self):
         from base import StopFlowBasedTest
@@ -810,8 +852,16 @@ class TestStaleDescriptor(BaseTest):
         self.controller.unverified_address = dict(address="bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu")
         p = wallet_psbt(W1)
         self.controller.psbt = p
-        assert self.controller.multisig_wallet_descriptor is W1
+        # v6: W2 is dropped at once; W1 is the candidate and is loaded only when SeedSigner's
+        # parser has verified it against this PSBT
+        assert self.controller.multisig_wallet_descriptor is None
+        assert self.controller._seedmax_psbt_wallet is W1
         assert self.controller.unverified_address is None
+        from seedsigner.models.psbt_parser import PSBTParser
+        self.controller.psbt_seed = seed(SEED_A)
+        self.controller.psbt_parser = PSBTParser(p, seed(SEED_A), MAIN)
+        assert self.controller.multisig_wallet_descriptor is W1
+        assert self.controller.psbt_parser.verified_multisig_descriptor is W1
         # the same transaction set again (trimmed after signing) keeps the wallet
         trimmed = PSBT.parse(p.serialize())
         self.controller.psbt = trimmed
@@ -820,6 +870,7 @@ class TestStaleDescriptor(BaseTest):
         self.controller.multisig_wallet_descriptor = W2
         self.controller.psbt = wallet_psbt(descriptor(2, SEED_C, SEED_D, SEED_E))
         assert self.controller.multisig_wallet_descriptor is None
+        assert self.controller._seedmax_psbt_wallet is None
 
 
 
@@ -851,6 +902,7 @@ class TestSameBackupDescriptor(FlowTest):
         self.run_sequence([
             FlowStep(MainMenuView, button_data_selection=MainMenuView.SCAN),
             FlowStep(scan_views.ScanView, before_run=scan),
+            FlowStep(seed_views.VerifyMultisigWalletDescriptorView, is_redirect=True),   # v6: SeedSigner 0.8.8 checks the descriptor first
             FlowStep(seed_views.MultisigWalletDescriptorView, screen_return_value=0),
             FlowStep(mw.SeedMaxSameBackupNoticeView, screen_return_value=answer),
             FlowStep(MainMenuView),
@@ -959,3 +1011,33 @@ class TestSameBackupDescriptor(FlowTest):
             dest, seen = self.add_view(answer)
             assert dest.View_cls.__name__ == "BackStackView" and len(seen) == 1
             assert mw.wallets(self.controller) == [] and self.controller.multisig_wallet_descriptor is None
+
+
+
+class TestV6Review(BaseTest):
+    """ Independent review of v6 (firma R3, R4) """
+
+    def test_only_sortedmulti_becomes_a_wallet(self):
+        # SeedSigner 0.8.8 verifies only sortedmulti: a multi() wallet is never kept in memory
+        plain = Descriptor.from_string(str(bench()).split("#")[0].replace("sortedmulti(", "multi("))
+        assert mw.why_not_a_wallet(bench()) is None
+        assert mw.why_not_a_wallet(plain) == mw.NOT_MULTISIG
+        assert mw.remember(self.controller, plain)[0] != mw.ADDED
+        assert mw.wallets(self.controller) == []
+
+    def test_change_mismatch_unloads_the_wallet(self):
+        # a wallet left loaded (e.g. accepted for an earlier parser of the same transaction)
+        # does not stay loaded when SeedSigner refuses it on a change output
+        from seedsigner.models.psbt_parser import PSBTParser
+        mw.remember(self.controller, bench())
+        W = mw.wallets(self.controller)[0].descriptor
+        foreign = wallet_psbt(bench(), change_desc=descriptor(2, SEED_A, SEED_B, SEED_D))
+        self.controller.psbt = foreign
+        assert self.controller._seedmax_psbt_wallet is W
+        self.controller.multisig_wallet_descriptor = W          # the state left behind
+        self.controller.psbt_seed = seed(SEED_A)
+        parser = PSBTParser(foreign, seed(SEED_A), MAIN)
+        self.controller.psbt_parser = parser
+        assert self.controller._seedmax_change_mismatch == (parser, 0)
+        assert self.controller.multisig_wallet_descriptor is None
+        assert parser.verified_multisig_descriptor is None

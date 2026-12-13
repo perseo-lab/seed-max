@@ -20,7 +20,8 @@ after each switch is discarded:
 
 Each axis is the median of its three kept readings. The last command powers the ADC
 down with PENIRQ enabled again, as before. 16-clock overlapped mode and the decode are
-those of Paul Stoffregen's XPT2046_Touchscreen library (MIT license). One SPI
+those of Paul Stoffregen's XPT2046_Touchscreen library (Copyright (c) 2015, Paul
+Stoffregen, paul@pjrc.com; MIT license). One SPI
 transaction of 21 bytes; at 500 kHz that is ~340 us of bus time, and the slower clock
 gives each conversion a longer acquisition (settling) window.
 

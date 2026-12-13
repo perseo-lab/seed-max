@@ -3,7 +3,8 @@ ST7796S driver for 480x320 SPI panels (e.g. LCDwiki MSP4021 4.0" resistive touch
 module, Waveshare 3.5" SKU 29318; lcdwiki MSP3520/MSP4030 family).
 
 Part of the "SeedSigner Max" modification. The init sequence is the widely used one
-from Bodmer's TFT_eSPI (`TFT_Drivers/ST7796_Init.h`, FreeBSD license). The panel is
+from Bodmer's TFT_eSPI (`TFT_Drivers/ST7796_Init.h`; Copyright (c) Bodmer,
+https://github.com/Bodmer, FreeBSD license). The panel is
 natively portrait (320x480); MADCTL puts it in landscape so the driver exposes a
 480x320 surface and the Renderer needs no extra rotation.
 

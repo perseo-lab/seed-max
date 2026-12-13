@@ -596,7 +596,7 @@ def test_passphrase_screen():
 def test_passphrase_keys_in_their_usual_places():
     """
     0030: the "Shuffle passphrase keys" option is gone (with a stylus there are no
-    smudges to hide): the passphrase keyboard is SeedSigner 0.8.7's, in its order, and a
+    smudges to hide): the passphrase keyboard is SeedSigner 0.8.8's, in its order, and a
     SettingsQR that still carries the old option is accepted, the option ignored.
     """
     from seedsigner.gui.screens.seed_screens import SeedAddPassphraseScreen
@@ -924,7 +924,7 @@ def test_skip_multisig_change_check_needs_a_hold():
             button_data=[PSBTChangeDetailsView.VERIFY_MULTISIG, PSBTChangeDetailsView.SKIP_VERIFICATION],
             address="bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", amount=10_000, is_multisig=True,
             fingerprint="73c5da0a", derivation_path="m/48h/0h/0h/2h/1/0",
-            is_change_derivation_path=True, derivation_path_addr_index=0, is_change_addr_verified=False)
+            is_change_derivation_path=True, derivation_path_addr_index=0, render_change_as=0)
 
     screen = change_screen()
     check([screen.button_requires_hold(i) for i in range(2)] == [False, True], "only 'Skip verification' needs a hold")
@@ -1082,7 +1082,7 @@ def test_hold_hint_doesnt_eat_the_next_press():
         title="Your Change", button_data=[PSBTChangeDetailsView.VERIFY_MULTISIG, PSBTChangeDetailsView.SKIP_VERIFICATION],
         address="bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", amount=10_000, is_multisig=True, fingerprint="73c5da0a",
         derivation_path="m/48h/0h/0h/2h/1/0", is_change_derivation_path=True, derivation_path_addr_index=0,
-        is_change_addr_verified=False)
+        render_change_as=0)
 
     result, n = run(sign, 0, 0, 0.4, 1.3)
     check(result == 0 and n == 1, f"sign: tap (hint shown), then the hold 0.4 s later approves ({result!r}, {n} toast)")

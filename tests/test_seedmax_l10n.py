@@ -294,6 +294,7 @@ SAME_IN_ITALIAN = {
     "input 1", "input 2", "input {}", "OP_RETURN", "Checksum", "Fingerprint", "fingerprint", "Xpub", "Home", "Standard",
     "Standard: 25x25", "Standard: 29x29", "Single Sig", "Multisig", "Native Segwit", "Nested Segwit", "Legacy", "Taproot", "Mainnet",
     "Testnet", "Regtest", "Prompt", "I/O Test", "BIP-85 child seeds", "Electrum seeds",
+    "OP_RETURN (#{})", "{} sats", "{}/{}",    # v6 (SeedSigner 0.8.8)
 }
 
 
@@ -356,7 +357,7 @@ class TestNothingRoutesOnATranslation:
                         code = line.split("#")[0]
                         if re.search(r"(==|!=|\bin\b|\bis\b|startswith\(|endswith\()\s*\(?\s*_\(", code):
                             offenders.append((name, line.strip()))
-        # SeedSigner 0.8.7 has two, each comparing a text with the same _() call that made it:
+        # SeedSigner 0.8.8 has two, each comparing a text with the same _() call that made it:
         # the unit in the amounts of "Transaction Math", and the label "Verify addr" after a
         # descriptor. The table leaves the units alone, and both sides of the second go
         # through the same look-up.

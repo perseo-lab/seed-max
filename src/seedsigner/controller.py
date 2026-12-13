@@ -1,4 +1,6 @@
+from datetime import datetime
 import logging
+import os
 import time
 import traceback
 
@@ -100,18 +102,17 @@ class Controller(Singleton):
         rather than at the top in order avoid circular imports.
     """
 
-    VERSION = "0.8.7"
-
     # Declare class member vars with type hints to enable richer IDE support throughout
     # the code.
     _storage: SeedStorage = None   # TODO: Rename "storage" to something more indicative of its temp, in-memory state
     settings: Settings = None
 
     # TODO: Refactor these flow-related attrs that survive across multiple Screens.
-    # TODO: Should all in-memory flow-related attrs get wiped on MainMenuView?
     _psbt: PSBT = None
     psbt_seed: Seed = None
-    psbt_parser: PSBTParser = None
+    _psbt_parser: PSBTParser = None                # Seed Max (v6): see the psbt_parser property
+    _seedmax_psbt_wallet: Descriptor = None        # Seed Max (v6): the wallet in memory that owns the PSBT's inputs, not yet verified
+    _seedmax_change_mismatch: tuple = None         # Seed Max (v6): (parser, change_num) when that wallet does not derive a change output
 
     unverified_address = None
 
@@ -135,32 +136,87 @@ class Controller(Singleton):
     def psbt(self, psbt: PSBT):
         """
         Seed Max (0042): a PSBT whose inputs ALL belong to one multisig wallet in memory
-        loads that wallet for SeedSigner's change check.
+        proposes that wallet for SeedSigner's change check.
         0043 (cross review): a NEW transaction never inherits a descriptor (or an address
         to verify) left loaded by an earlier flow, e.g. a wallet's Verify address. Only
         the same transaction set again (the trimmed PSBT after signing) keeps it.
+        v6 (SeedSigner 0.8.8): the wallet found here is only a candidate. It is used for
+        the change check only after SeedSigner's own verify_multisig_descriptor() has
+        accepted it against this PSBT (see the psbt_parser setter), exactly as a
+        descriptor the user scans.
         """
         from seedsigner.hardware import hw_profile
         previous = self._psbt
         self._psbt = psbt
-        if psbt is not None and hw_profile.is_max_profile():
+        if psbt is None or not hw_profile.is_max_profile():
+            self._seedmax_psbt_wallet = None
+            return
+        try:
+            same_tx = previous is not None and previous.tx.txid() == psbt.tx.txid()
+        except Exception as e:
+            logger.exception(e)
+            same_tx = False
+        if same_tx:
+            return
+        self.multisig_wallet_descriptor = None
+        self.unverified_address = None
+        self._seedmax_psbt_wallet = None
+        try:
+            from seedsigner.views.seedmax_wallets import wallet_for_psbt
+            self._seedmax_psbt_wallet = wallet_for_psbt(self, psbt)
+        except Exception as e:
+            logger.exception(e)
+
+
+    @property
+    def psbt_parser(self) -> PSBTParser:
+        return self._psbt_parser
+
+    @psbt_parser.setter
+    def psbt_parser(self, psbt_parser: PSBTParser):
+        """
+        Seed Max (v6, SeedSigner 0.8.8): when the parser of a multisig PSBT is ready and a
+        wallet in memory owns the PSBT's inputs, that wallet's descriptor goes through
+        SeedSigner's own PSBTParser.verify_multisig_descriptor(): supported form, inputs,
+        then every change output. Only if it passes it is loaded, and the parser records
+        it as verified. If it is refused nothing is loaded: SeedSigner asks for the
+        descriptor as it always does. One refusal is not left at that: the wallet derives
+        the inputs but NOT a change output. A scanned descriptor ends there with
+        SeedSigner's "Address Verification Failed" and the transaction is discarded; the
+        wallet in memory does the same (the Controller's loop shows that view next).
+        """
+        self._psbt_parser = psbt_parser
+        self._seedmax_change_mismatch = None
+        descriptor = self._seedmax_psbt_wallet
+        if psbt_parser is None or descriptor is None:
+            return
+        from seedsigner.hardware import hw_profile
+        if not hw_profile.is_max_profile():
+            return
+        try:
+            if psbt_parser.psbt is not self._psbt or not psbt_parser.is_multisig \
+                    or psbt_parser.verified_multisig_descriptor is not None:
+                return
+            from seedsigner.models.psbt_parser import PSBTChangeDescriptorMismatchError
             try:
-                same_tx = previous is not None and previous.tx.txid() == psbt.tx.txid()
-            except Exception as e:
-                logger.exception(e)
-                same_tx = False
-            if not same_tx:
+                psbt_parser.verify_multisig_descriptor(descriptor)
+            except PSBTChangeDescriptorMismatchError as e:
+                logger.info(f"Seed Max: the wallet in memory does not derive change output {e.change_num}")
+                self._seedmax_change_mismatch = (psbt_parser, e.change_num)
+                if self.multisig_wallet_descriptor is descriptor:
+                    self.multisig_wallet_descriptor = None
+                return
+            if psbt_parser.verified_multisig_descriptor is descriptor:
+                self.multisig_wallet_descriptor = descriptor
+        except Exception as e:
+            logger.info(f"Seed Max: wallet in memory not accepted for this PSBT: {repr(e)}")
+            try:
+                psbt_parser.verified_multisig_descriptor = None
+            except Exception:
+                pass
+            if self.multisig_wallet_descriptor is descriptor:
                 self.multisig_wallet_descriptor = None
-                self.unverified_address = None
-        if psbt is not None and self.multisig_wallet_descriptor is None:
-            if hw_profile.is_max_profile():
-                try:
-                    from seedsigner.views.seedmax_wallets import wallet_for_psbt
-                    descriptor = wallet_for_psbt(self, psbt)
-                    if descriptor is not None:
-                        self.multisig_wallet_descriptor = descriptor
-                except Exception as e:
-                    logger.exception(e)
+
 
     def seedmax_remember_wallet(self, descriptor: Descriptor, next_destination: "Destination" = None):
         """
@@ -288,18 +344,8 @@ class Controller(Singleton):
         return self._storage
 
 
-    def get_seed(self, seed_num: int) -> Seed:
-        if seed_num < len(self.storage.seeds):
-            return self.storage.seeds[seed_num]
-        else:
-            raise Exception(f"There is no seed_num {seed_num}; only {len(self.storage.seeds)} in memory.")
-
-
-    def discard_seed(self, seed_num: int):
-        if seed_num < len(self.storage.seeds):
-            del self.storage.seeds[seed_num]
-        else:
-            raise Exception(f"There is no seed_num {seed_num}; only {len(self.storage.seeds)} in memory.")
+    def discard_seed(self, seed: Seed):
+        self.storage.seeds.remove(seed)
 
 
     def pop_prev_from_back_stack(self):
@@ -412,6 +458,9 @@ class Controller(Singleton):
                     self.psbt_seed = None
                     self.seedmax_word_jump = None    # Seed Max (0034): no word jump survives Home
                     self.seedmax_multisig = None     # Seed Max (0040): no multisig wallet in progress survives Home
+                    self.sign_message_data = None
+                    self.image_entropy_preview_frames = None
+                    self.image_entropy_final_image = None
                 
                 logger.info(f"\nback_stack: {self.back_stack}")
 
@@ -420,6 +469,14 @@ class Controller(Singleton):
                     logger.info(f"Executing {next_destination}")
                     ran_view_cls = next_destination.View_cls
                     next_destination = next_destination.run()
+                    if self._seedmax_change_mismatch is not None:
+                        # Seed Max (v6): the wallet in memory owns the inputs but does not
+                        # derive a change output: SeedSigner's own failure view, as for a
+                        # scanned descriptor
+                        mismatch, self._seedmax_change_mismatch = self._seedmax_change_mismatch, None
+                        if mismatch[0] is self._psbt_parser and self._psbt_parser is not None:
+                            from seedsigner.views.seedmax_wallets import change_mismatch_destination
+                            next_destination = change_mismatch_destination(mismatch[0], mismatch[1])
                     if ran_view_cls is not None and ran_view_cls.__name__ == "MultisigWalletDescriptorView" \
                             and self.multisig_wallet_descriptor is not None:
                         # Seed Max (0042): the user accepted the descriptor (anything but Back,
@@ -577,7 +634,7 @@ class Controller(Singleton):
             if ", line " in traceback_line:
                 line_info = traceback_line.split("/")[-1].replace("\"", "").replace("line ", "")
                 break
-        
+
         error = [
             exception_type,
             line_info,

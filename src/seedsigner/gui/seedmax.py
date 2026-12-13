@@ -16,10 +16,10 @@ import random
 from PIL import Image, ImageDraw
 
 # Seed Max version shown on the splash, and the SeedSigner release whose signing code it
-# carries unchanged. tests/test_seedmax_identity.py checks BASE_VERSION against Controller.VERSION
+# carries unchanged. tests/test_seedmax_identity.py checks BASE_VERSION against the pinned signing files
 # and the signing files against that release, so the guarantee line can't go stale.
-SEEDMAX_VERSION = "5.15"
-BASE_VERSION = "0.8.7"
+SEEDMAX_VERSION = "6.0"
+BASE_VERSION = "0.8.8"
 
 # Palette (same family as the Anti-Klepto Check SD)
 NAVY0 = (6, 8, 30)

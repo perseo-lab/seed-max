@@ -4,7 +4,7 @@ review of all the words before the seed is accepted.
 
 Replaces SeedSigner's `SeedMnemonicEntryScreen` on the Max profile only (the swap is in
 `View.run_screen`, see `views/seedmax_words.py`); the View that runs it,
-`SeedMnemonicEntryView`, stays identical to SeedSigner 0.8.7. Same contract as the screen
+`SeedMnemonicEntryView`, stays identical to SeedSigner 0.8.8. Same contract as the screen
 it replaces: `display()` returns either a word of `wordlist` for this position, or
 RET_CODE__BACK_BUTTON. Never anything else: a word is returned only if it is in the
 wordlist (checked again right before returning).

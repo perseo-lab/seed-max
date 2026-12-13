@@ -8,6 +8,7 @@ from gettext import gettext as _
 
 from seedsigner.gui.components import Fonts, GUIConstants, load_image
 from seedsigner.gui.screens.screen import BaseScreen
+from seedsigner.helpers.version import Version
 from seedsigner.models.settings import Settings
 from seedsigner.models.settings_definition import SettingsConstants
 from seedsigner.views.view import View
@@ -58,6 +59,19 @@ class OpeningSplashView(View):
                 if Renderer.get_instance().is_screenshot_generator:
                     raise           # the screenshot generator ends each capture with an exception
                 logger.exception(f"Seed Max splash failed, SeedSigner's instead: {e}")
+            try:
+                # SeedSigner 0.8.8's splash reads version.json, and raises without it: on
+                # the Max a failed fallback splash never stops the boot either
+                self.run_screen(
+                    OpeningSplashScreen,
+                    force_partner_logos=self.force_partner_logos
+                )
+            except Exception as e:
+                from seedsigner.gui.renderer import Renderer
+                if Renderer.get_instance().is_screenshot_generator:
+                    raise
+                logger.exception(f"SeedSigner's splash failed too, boot goes on: {e}")
+            return
         self.run_screen(
             OpeningSplashScreen,
             force_partner_logos=self.force_partner_logos
@@ -240,13 +254,17 @@ class OpeningSplashScreen(LogoScreen):
 
         # Display version num below SeedSigner logo
         font = Fonts.get_font(GUIConstants.get_body_font_name(), GUIConstants.get_top_nav_title_font_size())
-        version = f"v{controller.VERSION}"
+        version = Version.get_version_name()
 
         # The logo png is 240x240, but the actual logo is 70px tall, vertically centered
         logo_height = 70
         version_x = int(self.renderer.canvas_width/2)
         version_y = int(self.canvas_height/2) + int(logo_height/2) + logo_offset_y + GUIConstants.COMPONENT_PADDING
-        self.renderer.draw.text(xy=(version_x, version_y), text=version, font=font, fill=GUIConstants.ACCENT_COLOR, anchor="mt")
+        version_max_chars = 20
+        self.renderer.draw.text(xy=(version_x, version_y), text=version[:version_max_chars], font=font, fill=GUIConstants.ACCENT_COLOR, anchor="mt")
+        if len(version) > version_max_chars:
+            # Squeeze a second version display line in if needed
+            self.renderer.draw.text(xy=(version_x, version_y + GUIConstants.get_top_nav_title_font_size()), text=version[version_max_chars:], font=font, fill=GUIConstants.ACCENT_COLOR, anchor="mt")
 
         if not self.renderer.is_screenshot_generator:
             self.renderer.show_image()

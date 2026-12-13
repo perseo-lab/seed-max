@@ -21,11 +21,13 @@ class SettingsMenuView(View):
     BRIGHTNESS_ATTR = "seedmax_brightness"                  # Seed Max (0046): `selected_attr` coming back from it
     BATTERY = ButtonOption("Battery")                       # SeedSigner Max v5
     DONATE = ButtonOption("Donate")
+    VERSION = ButtonOption("Version")
 
-    def __init__(self, visibility: str = SettingsConstants.VISIBILITY__GENERAL, selected_attr: str = None, initial_scroll: int = 0):
+    def __init__(self, visibility: str = SettingsConstants.VISIBILITY__GENERAL, selected_attr: str = None, selected_button_option: ButtonOption = None, initial_scroll: int = 0):
         super().__init__()
         self.visibility = visibility
         self.selected_attr = selected_attr
+        self.selected_button_option = selected_button_option
 
         # Used to preserve the rendering position in the list
         self.initial_scroll = initial_scroll
@@ -42,13 +44,6 @@ class SettingsMenuView(View):
 
         button_data: list[ButtonOption] = [ButtonOption(e.display_name) for e in settings_entries]
 
-        selected_button = 0
-        if self.selected_attr:
-            for i, entry in enumerate(settings_entries):
-                if entry.attr_name == self.selected_attr:
-                    selected_button = i
-                    break
-
         if self.visibility == SettingsConstants.VISIBILITY__GENERAL:
             title = _("Settings")
 
@@ -62,6 +57,7 @@ class SettingsMenuView(View):
             if not hw_profile.is_max_profile():
                 button_data.append(self.IO_TEST)
             button_data.append(self.DONATE)
+            button_data.append(self.VERSION)
 
         elif self.visibility == SettingsConstants.VISIBILITY__ADVANCED:
             title = _("Advanced")
@@ -81,6 +77,15 @@ class SettingsMenuView(View):
         elif self.visibility == SettingsConstants.VISIBILITY__DEVELOPER:
             title = _("Dev Options")
             next_destination = None
+
+        selected_button = 0
+        if self.selected_button_option:
+            selected_button = button_data.index(self.selected_button_option)
+        elif self.selected_attr:
+            for i, entry in enumerate(settings_entries):
+                if entry.attr_name == self.selected_attr:
+                    selected_button = i
+                    break
 
         selected_menu_num = self.run_screen(
             ButtonListScreen,
@@ -119,6 +124,9 @@ class SettingsMenuView(View):
 
         elif button_data[selected_menu_num] == self.DONATE:
             return Destination(DonateView)
+        
+        elif button_data[selected_menu_num] == self.VERSION:
+            return Destination(VersionView)
 
         elif settings_entries[selected_menu_num].attr_name == SettingsConstants.SETTING__LOCALE:
             return Destination(LocaleSelectionView)
@@ -132,7 +140,7 @@ class SettingsMenuView(View):
         Seed Max (0037): one Settings list, no Advanced or Hardware
         submenus. Bitcoin network first, then the other general and advanced entries
         (not the language: it comes from the splash chips), then Brightness (0046),
-        Battery and Donate. Coming back from an entry of any visibility lands here, on
+        Battery, Donate and Version (v6). Coming back from an entry of any visibility lands here, on
         that entry.
 
         Seed Max v5.13 (0044): no "Touch calibration" entry. Without
@@ -159,6 +167,9 @@ class SettingsMenuView(View):
         if hw_profile.has_battery_gauge():
             button_data.append(self.BATTERY)
         button_data.append(self.DONATE)
+        button_data.append(self.VERSION)     # v6: SeedSigner 0.8.8's Version screen, with the Max's own version
+        if self.selected_button_option is not None and self.selected_button_option in button_data[len(settings_entries):]:
+            selected_button = button_data.index(self.selected_button_option)
 
         selected_menu_num = self.run_screen(
             ButtonListScreen,
@@ -181,6 +192,8 @@ class SettingsMenuView(View):
                 return Destination(SeedMaxBrightnessView, view_args=dict(parent_initial_scroll=initial_scroll))
             if choice == self.BATTERY:
                 return Destination(BatteryInfoView)
+            if choice == self.VERSION:
+                return Destination(VersionView)
             return Destination(DonateView)
         return Destination(SettingsEntryUpdateSelectionView, view_args=dict(
             attr_name=settings_entries[selected_menu_num].attr_name, parent_initial_scroll=initial_scroll))
@@ -597,3 +610,59 @@ class SeedMaxDonateQRView(View):
 
         self.run_screen(QRDisplayScreen, qr_encoder=GenericStaticQrEncoder(data=seedmax.DONATIONS[self.kind]))
         return Destination(DonateView, skip_current_view=True)
+
+
+
+class VersionView(View):
+    def run(self):
+        from seedsigner.hardware import hw_profile
+        if hw_profile.is_max_profile():
+            return self.run_seedmax()
+
+        from seedsigner.helpers.version import Version
+
+        version_fork = Version.get_version_fork()
+        short_commit_hash = Version.get_short_commit_hash()
+
+        if Version.is_release_image():
+            # Don't display fork name or commit hash for release images
+            version_fork = None
+            short_commit_hash = None
+
+        self.run_screen(
+            settings_screens.VersionScreen,
+            version_name=Version.get_version_name(),
+            version_fork=version_fork,
+            version_timestamp=Version.get_version_timestamp(),
+            short_commit_hash=short_commit_hash,
+        )
+
+        return Destination(SettingsMenuView)
+
+
+    def run_seedmax(self):
+        """
+        Seed Max (v6): its own version and the SeedSigner release it is a fork of, then
+        the commit and the time of the build when the image's version.json has them. A
+        missing or unreadable version.json never stops this screen: SeedSigner's Version
+        raises in that case, and the Max shows what it knows without it.
+        """
+        from seedsigner.gui import seedmax
+        short_commit_hash = None
+        version_timestamp = None
+        try:
+            from seedsigner.helpers.version import Version
+            short_commit_hash = Version.get_short_commit_hash()
+            version_timestamp = Version.get_version_timestamp()
+        except Exception as e:
+            logger.info(f"Seed Max: no build data for the Version screen: {repr(e)}")
+
+        self.run_screen(
+            settings_screens.VersionScreen,
+            version_name=f"Seed Max {seedmax.SEEDMAX_VERSION}",
+            version_fork=f"SeedSigner {seedmax.BASE_VERSION}",
+            version_timestamp=version_timestamp,
+            short_commit_hash=short_commit_hash,
+        )
+
+        return Destination(SettingsMenuView, view_args=dict(selected_button_option=SettingsMenuView.VERSION))

@@ -461,7 +461,7 @@ def test_layout_reads_the_chip_back_correctly():
 
 def test_old_layout_reproduces_the_board_readings():
     """
-    The 0010 layout (Z1 in byte 0, then commands in bytes 1, 3, 5, ...): every decoded
+    The early v4 layout (Z1 in byte 0, then commands in bytes 1, 3, 5, ...): every decoded
     value straddles two results. Its low 8 bits are the 3 trailing zeros of one result
     and the top 4 bits of the next (so 0x00-0x0F), bits 8-11 the 4 noise bits of the
     first. A press in the middle of the panel (2048 on both axes, noise 0..15) gave

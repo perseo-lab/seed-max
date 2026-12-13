@@ -1,7 +1,7 @@
 """
 Seed Max (0038): the words of a BIP-85 child seed on one screen, numbered in columns
 (gui/screens/seedmax_words.SeedMaxChildWordsScreen), instead of SeedSigner's 4-word pages.
-SeedWordsView (pinned to SeedSigner 0.8.7) is unchanged: `View.run_screen()` hands its
+SeedWordsView (pinned to SeedSigner 0.8.8) is unchanged: `View.run_screen()` hands its
 pages here when it shows a BIP-85 child on the Max.
 
 SeedWordsView pages through the words (page 1 -> 2 -> 3, then the backup test prompt).
@@ -295,7 +295,8 @@ def run(view, kwargs: dict):
 
     controller = view.controller
     data = view.bip85_data
-    child = (view.seed_num, data["child_index"], data["num_words"])
+    # v6: SeedSigner 0.8.8 passes the Seed itself, no longer its number in the list
+    child = (id(view.seed), data["child_index"], data["num_words"])
     page, pages = view.page_index, kwargs["num_pages"]
     pending = getattr(controller, PAGES_ATTR, None)
     setattr(controller, PAGES_ATTR, None)
@@ -324,7 +325,7 @@ def run(view, kwargs: dict):
     if result == SeedMaxChildWordsScreen.LOAD:
         from seedsigner.views.view import Destination
         view.seedmax_after_run = Destination(SeedMaxBIP85LoadView, view_args=dict(
-            seed_num=view.seed_num, child_index=data["child_index"], num_words=data["num_words"]))
+            seed=view.seed, child_index=data["child_index"], num_words=data["num_words"]))
         return 0
     if pages > 1:
         setattr(controller, PAGES_ATTR, (child, 1))
@@ -341,9 +342,9 @@ class SeedMaxBIP85LoadView(_View):
     Load or Cancel (Cancel and Back return to the words). A stray tap on the words screen
     loads nothing.
     """
-    def __init__(self, seed_num: int, child_index: int, num_words: int):
+    def __init__(self, seed: "Seed", child_index: int, num_words: int):
         super().__init__()
-        self.seed_num = seed_num
+        self.seed = seed
         self.child_index = child_index
         self.num_words = num_words
 
@@ -357,7 +358,7 @@ class SeedMaxBIP85LoadView(_View):
         from seedsigner.views.seed_views import SeedFinalizeView
         from seedsigner.views.view import BackStackView, Destination
 
-        parent = self.controller.get_seed(self.seed_num)
+        parent = self.seed
         network = self.settings.get_value(SettingsConstants.SETTING__NETWORK)
         words = parent.get_bip85_child_mnemonic(self.child_index, self.num_words).split()
         child = Seed(words)

@@ -82,7 +82,7 @@ import subprocess
 import sys
 import zlib
 
-TOOL_VERSION = "1.0"
+TOOL_VERSION = "1.2"   # 1.1: LZ4 kernel and initramfs (SeedSigner OS 0.8.8); 1.2: version.json
 
 APP_DIR = "/opt/src"                    # the only directory allowed to differ
 MAX_INFLATE = 512 * 1024 * 1024         # never decompress more than this (zip-bomb guard)
@@ -91,6 +91,7 @@ MASK32 = 0xFFFFFFFF
 # Paths inside /opt/src that are produced by the build itself (seedsigner-os opt/build.sh)
 TRANSLATIONS_DIR = APP_DIR + "/seedsigner/resources/seedsigner-translations"
 EGG_INFO_DIR = APP_DIR + "/seedsigner.egg-info"
+VERSION_JSON = APP_DIR + "/seedsigner/version.json"   # SeedSigner OS 0.8.8: tools/write_versionfile.py
 
 
 class AuditError(Exception):
@@ -152,6 +153,113 @@ def inflate_gzip(buf, offset, limit=MAX_INFLATE):
         chunks.append(out)
     used = pos - offset - len(d.unused_data)         # bytes of buf that belong to this member
     return b"".join(chunks), used
+
+
+LZ4_LEGACY_MAGIC = 0x184C2102          # "lz4 -l": the format of Linux's LZ4 kernel and initramfs
+LZ4_LEGACY_CHUNK = 8 << 20             # every chunk but the last decompresses to exactly this
+LZ4_LEGACY_BOUND = LZ4_LEGACY_CHUNK + LZ4_LEGACY_CHUNK // 255 + 16   # LZ4_compressBound(8 MiB)
+_lz4_cache = {}
+
+try:                                    # optional: python3-lz4 is much faster, same result
+    import lz4.block as _lz4_block
+except ImportError:                     # pragma: no cover - depends on the PC
+    _lz4_block = None
+
+
+def lz4_block_decompress(src, max_out):
+    """Decompress one raw LZ4 block (no frame), never producing more than max_out bytes.
+    Pure Python, so that the tool needs nothing beyond the standard library."""
+    if _lz4_block is not None:
+        try:
+            return _lz4_block.decompress(bytes(src), uncompressed_size=max_out)
+        except Exception as ex:
+            raise AuditError("corrupt LZ4 block: %s" % ex)
+    out = bytearray()
+    i, n = 0, len(src)
+    while i < n:
+        token = src[i]
+        i += 1
+        lit = token >> 4
+        if lit == 15:
+            while True:
+                if i >= n:
+                    raise AuditError("corrupt LZ4 block: truncated literal length")
+                b = src[i]
+                i += 1
+                lit += b
+                if b != 255:
+                    break
+        if i + lit > n:
+            raise AuditError("corrupt LZ4 block: literals past the end")
+        out += src[i:i + lit]
+        i += lit
+        if i >= n:                       # the last sequence has literals only
+            break
+        if i + 2 > n:
+            raise AuditError("corrupt LZ4 block: truncated match offset")
+        off = src[i] | (src[i + 1] << 8)
+        i += 2
+        if off == 0 or off > len(out):
+            raise AuditError("corrupt LZ4 block: match offset %d out of range" % off)
+        ml = token & 15
+        if ml == 15:
+            while True:
+                if i >= n:
+                    raise AuditError("corrupt LZ4 block: truncated match length")
+                b = src[i]
+                i += 1
+                ml += b
+                if b != 255:
+                    break
+        ml += 4
+        start = len(out) - off
+        if off >= ml:
+            out += out[start:start + ml]
+        else:                            # overlapping copy: repeat the period
+            period = out[start:]
+            reps, rest = divmod(ml, off)
+            out += period * reps + period[:rest]
+        if len(out) > max_out:
+            raise AuditError("corrupt LZ4 block: more than %d bytes" % max_out)
+    return bytes(out)
+
+
+def inflate_lz4_legacy(buf, offset, limit=MAX_INFLATE):
+    """Decompress one LZ4 legacy stream ("lz4 -l", as used by Linux) starting at buf[offset].
+
+    Layout: magic 0x184C2102, then chunks [u32 compressed size][raw LZ4 block]; every chunk
+    but the last decompresses to 8 MiB.  The stream has no end marker: it ends after a
+    short chunk, at the end of the buffer, or where the next word cannot be a chunk size
+    (Linux appends the uncompressed size, which is larger than any chunk can be).
+    Returns (data, compressed_length) like inflate_gzip."""
+    if offset + 4 > len(buf) or u32(buf, offset) != LZ4_LEGACY_MAGIC:
+        raise AuditError("no LZ4 legacy stream at offset %d" % offset)
+    key = (sha256(bytes(buf[offset:offset + 4096])), len(buf) - offset, offset)
+    hit = _lz4_cache.get(key)
+    if hit is not None and bytes(buf[offset:offset + hit[1]]) == hit[2]:
+        return hit[0], hit[1]
+    pos, parts, total = offset + 4, [], 0
+    while pos + 4 <= len(buf):
+        n = u32(buf, pos)
+        if n == LZ4_LEGACY_MAGIC:          # concatenated streams: the kernel skips the magic
+            pos += 4
+            continue
+        if n == 0 or n > LZ4_LEGACY_BOUND or pos + 4 + n > len(buf):
+            break
+        chunk = lz4_block_decompress(buf[pos + 4:pos + 4 + n], LZ4_LEGACY_CHUNK)
+        parts.append(chunk)
+        total += len(chunk)
+        pos += 4 + n
+        if total > limit:
+            raise AuditError("LZ4 data at offset %d inflates to more than %d bytes" % (offset, limit))
+        if len(chunk) < LZ4_LEGACY_CHUNK:
+            break
+    if not parts:
+        raise AuditError("LZ4 data at offset %d has no valid chunk" % offset)
+    data = b"".join(parts)
+    used = pos - offset
+    _lz4_cache[key] = (data, used, bytes(buf[offset:offset + used]))
+    return data, used
 
 
 def plural(n, word):
@@ -689,9 +797,28 @@ class Kernel:
             if len(image) >= 1 << 20:
                 self.piggy_start, self.piggy_end, self.image = m.start(), m.start() + used, image
                 break
+        self.piggy_kind = "gzip"
+        self.piggy_size_word = False
         if self.piggy_start is None:
-            raise AuditError("%s: no gzip-compressed kernel found in zImage" % label)
+            # SeedSigner OS 0.8.8 and later: LZ4 legacy stream, followed by the kernel
+            # build's size word (scripts/Makefile.lib, cmd_lz4_with_size: size_append)
+            for m in re.finditer(b"\x02\x21\x4c\x18", zimage):
+                try:
+                    image, used = inflate_lz4_legacy(zimage, m.start())
+                except AuditError:
+                    continue
+                if len(image) >= 1 << 20:
+                    end = m.start() + used
+                    self.piggy_kind = "lz4"
+                    self.piggy_start, self.piggy_end, self.image = m.start(), end, image
+                    if end + 4 <= len(zimage) and u32(zimage, end) == len(image):
+                        self.piggy_end, self.piggy_size_word = end + 4, True
+                    break
+        if self.piggy_start is None:
+            raise AuditError("%s: no gzip- or LZ4-compressed kernel found in zImage" % label)
         self.consistency = []
+        if self.piggy_kind == "lz4" and not self.piggy_size_word:
+            self.consistency.append("no size word after the LZ4-compressed kernel")
         if self.z_end != len(zimage):
             self.consistency.append("zImage header says the file is %d bytes, it is %d" % (self.z_end, len(zimage)))
         if self.piggy_size_addr is not None and self.piggy_size_addr != self.piggy_end - 4:
@@ -727,6 +854,7 @@ class Kernel:
         kernel stores its length in __initramfs_size, the next 8-byte aligned word after
         it (usr/initramfs_data.S); we check that this word agrees."""
         self.blob_start = None
+        self.blob_kind = None
         for m in re.finditer(b"\x1f\x8b\x08", self.image):
             d = zlib.decompressobj(16 + 15)
             try:
@@ -739,11 +867,33 @@ class Kernel:
                 _, used = inflate_gzip(self.image, m.start())
             except (zlib.error, AuditError):
                 continue
-            self.blob_start = m.start()
+            self.blob_start, self.blob_kind = m.start(), "gzip"
             self.first_member_len = used
             break
         if self.blob_start is None:
-            raise AuditError("%s: no initramfs (gzip-compressed cpio) found in the kernel" % self.label)
+            # SeedSigner OS 0.8.8 and later: LZ4 legacy initramfs (CONFIG_INITRAMFS_COMPRESSION_LZ4)
+            for m in re.finditer(b"\x02\x21\x4c\x18", self.image):
+                p = m.start() + 4
+                if p + 4 > len(self.image):
+                    continue
+                n = u32(self.image, p)
+                if n == 0 or n > LZ4_LEGACY_BOUND or p + 4 + n > len(self.image):
+                    continue
+                try:
+                    head = lz4_block_decompress(self.image[p + 4:p + 4 + n], LZ4_LEGACY_CHUNK)[:6]
+                except AuditError:
+                    continue
+                if head not in (b"070701", b"070702"):
+                    continue
+                try:
+                    _, used = inflate_lz4_legacy(self.image, m.start())
+                except AuditError:
+                    continue
+                self.blob_start, self.blob_kind = m.start(), "lz4"
+                self.first_member_len = used
+                break
+        if self.blob_start is None:
+            raise AuditError("%s: no initramfs (gzip- or LZ4-compressed cpio) found in the kernel" % self.label)
         # Find __initramfs_size: an 8-aligned word w at position p with p == align8(start + w).
         self.blob_len = None
         p = align_up(self.blob_start + self.first_member_len, 8)
@@ -1254,6 +1404,22 @@ class RootFs:
                     self.anomalies.append("junk after the last archive inside the gzip member at %d" % pos)
                 pos += used
                 continue
+            if blob.startswith(b"\x02\x21\x4c\x18", pos):     # LZ4 legacy member
+                try:
+                    data, used = inflate_lz4_legacy(blob, pos)
+                except AuditError as ex:
+                    self.anomalies.append("corrupt LZ4 member at blob offset %d: %s" % (pos, ex))
+                    break
+                self.members.append("LZ4 member at blob offset %d (%d bytes -> %d bytes)" % (pos, used, len(data)))
+                end = self._parse_stream(data, 0, "LZ4 member at blob offset %d" % pos)
+                if not is_zero(data, end, len(data)):
+                    self.anomalies.append("junk after the last archive inside the LZ4 member at %d" % pos)
+                pos += used
+                # Linux's lz4 build rule may append the uncompressed size (4 bytes)
+                if pos + 4 <= len(blob) and u32(blob, pos) == len(data):
+                    self.members.append("size word after the LZ4 member at blob offset %d" % pos)
+                    pos += 4
+                continue
             kind = next((name for magic, name in OTHER_COMPRESSION_MAGICS if blob.startswith(magic, pos)), None)
             self.anomalies.append("blob offset %d: %s that this tool cannot parse; "
                                   "the kernel may still unpack it" % (pos, ("%s-compressed data" % kind) if kind else "unknown data"))
@@ -1631,6 +1797,8 @@ def kind_of(path):
         return "bytecode"
     if path == EGG_INFO_DIR or path.startswith(EGG_INFO_DIR + "/"):
         return "metadata"
+    if path == VERSION_JSON:
+        return "versionfile"
     if path.startswith(TRANSLATIONS_DIR + "/") or path == TRANSLATIONS_DIR:
         if path.endswith(".mo"):
             return "translation"
@@ -1941,6 +2109,72 @@ def audit_bytecode(otree, ctree, rep):
     return sum(len(v) for v in results.values())
 
 
+VERSION_JSON_KEYS = {"name", "fork", "short_commit_hash", "timestamp"}
+
+
+def check_version_json(node, app_tree, rep):
+    """version.json (SeedSigner OS 0.8.8 and later) is written at build time by the app's
+    tools/write_versionfile.py from git: branch name, repository owner, short commit hash,
+    commit time.  It is data read by seedsigner.helpers.version, never code.  It is
+    accepted only if it is exactly that, and its commit is a commit of the app tree with
+    the same tree as the one compared above (so it names the reviewed code, no other)."""
+    import datetime
+    import json
+    where = VERSION_JSON
+    if node.type != "file":
+        rep.app_problem("%s: not a regular file" % where)
+        return
+    data = bytes(node.data)
+    if len(data) > 4096:
+        rep.app_problem("%s: %d bytes, too large for a version file" % (where, len(data)))
+        return
+    try:
+        info = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as ex:
+        rep.app_problem("%s: not valid JSON (%s)" % (where, ex))
+        return
+    if not isinstance(info, dict) or set(info) != VERSION_JSON_KEYS:
+        rep.app_problem("%s: keys %s, expected exactly %s"
+                        % (where, sorted(info) if isinstance(info, dict) else type(info).__name__, sorted(VERSION_JSON_KEYS)))
+        return
+    printable = lambda v: isinstance(v, str) and 0 < len(v) <= 100 and all(0x20 <= ord(c) < 0x7f for c in v)
+    problems = []
+    if not printable(info["name"]):
+        problems.append("name is not a short printable string")
+    if info["fork"] is not None and not printable(info["fork"]):
+        problems.append("fork is neither null nor a short printable string")
+    h = info["short_commit_hash"]
+    if not (isinstance(h, str) and re.fullmatch(r"[0-9a-f]{7,40}", h)):
+        problems.append("short_commit_hash is not a hex commit id")
+    ts = info["timestamp"]
+    try:
+        if not isinstance(ts, str):
+            raise ValueError
+        datetime.datetime.fromisoformat(ts)
+    except ValueError:
+        problems.append("timestamp is not an ISO date and time")
+    for pr in problems:
+        rep.app_problem("%s: %s" % (where, pr))
+    if problems:
+        return
+    rep.line("  %s (written by the build): name %r, fork %r, commit %s, time %s"
+             % (where, info["name"], info["fork"], h, ts))
+    if not app_tree.git_info:
+        rep.incomplete.append("%s: commit %s not checked (the app tree was not read from git)" % (where, h))
+        return
+    tree = app_tree.git_info[2]
+    try:
+        commit = app_tree._git("rev-parse", "--verify", "-q", h + "^{commit}").decode().strip()
+        ctree = app_tree._git("rev-parse", commit + "^{tree}").decode().strip()
+    except (OSError, subprocess.CalledProcessError):
+        rep.app_problem("%s: commit %s is not in the app repository %s" % (where, h, app_tree.root))
+        return
+    if ctree != tree:
+        rep.app_problem("%s: commit %s has tree %s, not the compared tree %s" % (where, h, ctree, tree))
+        return
+    rep.line("  -> commit %s has the compared tree %s: version.json names the reviewed code." % (commit, tree))
+
+
 def audit_app(off, cand, app_diffs, app_tree, rep):
     rep.section("[5] /opt/src: the application directory")
     rep.line("  Legend (what produced each kind of file):")
@@ -2119,6 +2353,9 @@ def audit_app(off, cand, app_diffs, app_tree, rep):
             continue                                   # .mo/.ttf differences: see 5c
         if k == "metadata":
             continue                                   # see 5d
+        if k == "versionfile":
+            check_version_json(n, app_tree, rep)       # data only, but every field is checked
+            continue
         unexpected.append(p)
     for p in unexpected:
         rep.app_problem("%s: in the image but not explained by the app tree or the build" % p)

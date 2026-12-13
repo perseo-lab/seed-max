@@ -105,7 +105,7 @@ class TestBootCalibration(_BootStart):
 
     def test_controller_goes_from_touch_test_to_calibration(self):
         """
-        Regression (first boot of the 0010 image): the touch test returned its next
+        Regression (first boot of an early v4 image): the touch test returned its next
         Destination with skip_current_view, the Controller popped the empty back stack
         outside its exception handler, blanked the screen and quit. The Controller loop
         must hand over from the touch test to the calibration, and on to the main menu.
