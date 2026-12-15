@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<script src="coi-serviceworker.js"></script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seed Max v6 simulator</title>
+
+<meta property="og:title" content="Seed Max v6 simulator">
+<meta property="og:description" content="The real Seed Max v6 firmware in your browser. Test networks only, not a wallet.">
+<meta property="og:image" content="https://perseo-lab.github.io/seed-max/thumb.png">
+<meta property="og:url" content="https://perseo-lab.github.io/seed-max/">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+@font-face{font-family:"Open Sans";src:url(res/fonts/OpenSans-Regular.ttf);font-weight:400}
+@font-face{font-family:"Open Sans";src:url(res/fonts/OpenSans-SemiBold.ttf);font-weight:600 700}
+@font-face{font-family:Inconsolata;src:url(res/fonts/Inconsolata-SemiBold.ttf);font-weight:400 700}
+:root{color-scheme:dark;--bg:#070b1f;--panel:#0e1534;--line:#22306a;--ink:#e8ecff;--dim:#9aa6d6;--cyan:#41e5d6;--warn:#ff5a3c}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Open Sans",system-ui,sans-serif;overflow-x:clip}
+button,label.btn{font:600 15px "Open Sans",sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;min-height:44px;padding:8px 14px;cursor:pointer}
+button:hover,label.btn:hover{border-color:var(--cyan)}button:focus-visible,label.btn:focus-within{outline:2px solid var(--cyan);outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#bar{background:var(--warn);color:#fff;font:700 14px/1.3 "Open Sans",sans-serif;text-align:center;padding:9px 12px;position:sticky;top:0;z-index:5}
+header{max-width:1240px;margin:0 auto;padding:22px 16px 6px;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:baseline;justify-content:space-between}
+h1{font:700 clamp(26px,5vw,40px)/1.05 "Open Sans",sans-serif;margin:0;letter-spacing:-.01em}
+h1 b{color:var(--cyan)}
+.lang{display:flex;gap:6px}.lang button{min-height:36px;padding:4px 10px}.lang button[aria-pressed=true]{border-color:var(--cyan);color:var(--cyan)}
+</style>
+<div id="bar" data-i18n="bar">SIMULATORE · SOLO TESTNET · NON È UN WALLET · non scrivere mai un seed vero in una pagina web</div>
+<header>
+  <h1>Seed Max <b>v6</b> <span data-i18n="sim">simulatore</span></h1>
+  <div class="lang"><button id="l-it" aria-pressed="true">IT</button><button id="l-en" aria-pressed="false">EN</button></div>
+</header>
+
+<style>
+main{max-width:1240px;margin:0 auto;padding:8px 16px 40px;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:24px;align-items:start}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+#dev{background:#03050d;border:1px solid var(--line);border-radius:22px;padding:clamp(10px,2.4vw,22px);box-shadow:0 20px 60px #0008}
+#scr{position:relative;aspect-ratio:3/2;background:#0a0f2a;border-radius:6px;overflow:hidden;touch-action:none}
+#cv{width:100%;height:100%;display:block;cursor:pointer;touch-action:none}
+#load{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:20px;background:#0a0f2a;color:var(--dim);font-size:15px}
+#load strong{display:block;color:var(--ink);font-size:18px;margin-bottom:6px}
+#prog{width:min(320px,70vw);height:6px;background:#1a2453;border-radius:3px;margin:12px auto 0;overflow:hidden}
+#prog i{display:block;height:100%;width:0;background:var(--cyan)}
+#devfoot{display:flex;justify-content:space-between;color:var(--dim);font:500 13px Inconsolata,monospace;margin-top:10px;gap:10px;flex-wrap:wrap}
+</style>
+<main>
+<section>
+  <div id="dev">
+    <div id="scr">
+      <canvas id="cv" width="480" height="320" aria-label="Seed Max screen"></canvas>
+      <div id="load"><strong data-i18n="loading">Avvio del firmware…</strong><span id="lmsg">Pyodide</span><div id="prog"><i></i></div></div>
+    </div>
+    <div id="devfoot"><span>480 × 320 · touch</span><span id="scrname">—</span></div>
+    <div id="diag" style="color:var(--dim);font:500 12px Inconsolata,monospace;margin-top:6px;overflow-wrap:anywhere"></div>
+  </div>
+</section>
+
+<style>
+aside{display:grid;gap:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+.card h2{font:700 18px/1.2 "Open Sans",sans-serif;margin:0 0 8px}
+.card p{margin:0 0 10px;color:var(--dim);font-size:15px}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+#cam.on{border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan) inset}
+#camstate{font:600 14px "Open Sans",sans-serif;color:var(--dim);margin-bottom:10px}
+#cam.on #camstate{color:var(--cyan)}
+#camlog{font:500 13px Inconsolata,monospace;color:var(--dim);margin-top:8px;min-height:1.2em}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+#sig textarea{width:100%;height:96px;background:#060a1c;color:var(--ink);border:1px solid var(--line);border-radius:8px;font:500 13px/1.35 Inconsolata,monospace;padding:8px;resize:vertical}
+#sig{display:none}#sig.show{display:block}
+ol{margin:0;padding-left:20px;color:var(--dim);font-size:15px}ol li{margin:4px 0}
+code{font:500 14px Inconsolata,monospace;color:var(--cyan);overflow-wrap:anywhere}
+</style>
+<aside>
+  <div class="card" id="cam">
+    <h2 data-i18n="camT">Camera</h2>
+    <div id="camstate" data-i18n="camOff">Spenta: sul device apri «Scansiona» per accenderla.</div>
+    <div class="row">
+      <button id="b-psbt" data-i18n="bPsbt">PSBT di prova (testnet)</button>
+      <button id="b-sa">SeedQR A</button><button id="b-sb">SeedQR B</button><button id="b-sc">SeedQR C</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <label class="btn"><input type="file" id="f-img" accept="image/*"><span data-i18n="bImg">Immagine o GIF di un QR…</span></label>
+      <button id="b-web" data-i18n="bWeb">Webcam</button>
+    </div>
+    <div id="camlog"></div>
+  </div>
+
+  <div class="card" id="sig">
+    <h2 data-i18n="sigT">PSBT firmata</h2>
+    <p data-i18n="sigP">La stessa del QR animato sullo schermo, in base64: incollala in Sparrow (testnet).</p>
+    <textarea id="sigtxt" readonly></textarea>
+    <div class="row" style="margin-top:8px"><button id="b-copy" data-i18n="copy">Copia</button></div>
+  </div>
+
+  <div class="card">
+    <h2 data-i18n="howT">Come si usa</h2>
+    <ol>
+      <li data-i18n="h1">Tocca lo schermo col dito o col mouse; per «Approva la transazione» tieni premuto.</li>
+      <li data-i18n="h2">Seed di prova pubblici: A <code>73c5da0a</code> (abandon… about), B <code>3f635a63</code> (zoo… wrong), C <code>b8688df1</code>. Seed › Scansiona un SeedQR, poi SeedQR A.</li>
+      <li data-i18n="h3">Scansiona, poi «PSBT di prova»: rivedi, firma, leggi il QR firmato.</li>
+      <li data-i18n="h4">Le PSBT mainnet vengono rifiutate: si firmano solo chiavi m/…'/1'/….</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2 data-i18n="whatT">Cos'è</h2>
+    <p data-i18n="what1">Nel browser gira il codice vero di Seed Max v6 (albero 794a202d, SeedSigner 0.8.8 + 10 patch), in Python (Pyodide). Cambia solo l'hardware: schermo, touch, camera e batteria sono simulati.</p>
+    <p data-i18n="what2">La firma è identica al device: stesso vettore di banco, stessa firma 3044022067b8a52f…b0157201. Ma questa pagina gira su un computer online: è un banco di prova, non un firmatario.</p>
+  </div>
+</aside>
+</main>
+
+<script src="jsQR.js"></script>
+<script>
+{
+const T = {
+  it: {bar:"SIMULATORE · SOLO TESTNET · NON È UN WALLET · non scrivere mai un seed vero in una pagina web",sim:"simulatore",loading:"Avvio del firmware…",
+    camT:"Camera",camOff:"Spenta: sul device apri «Scansiona» per accenderla.",camOn:"Accesa: il device sta guardando. Scegli cosa mostrargli.",
+    bPsbt:"PSBT di prova (testnet)",bImg:"Immagine o GIF di un QR…",bWeb:"Webcam",sigT:"PSBT firmata",
+    sigP:"La stessa del QR animato sullo schermo, in base64: incollala in Sparrow (testnet).",copy:"Copia",copied:"Copiata",
+    howT:"Come si usa",h1:"Tocca lo schermo col dito o col mouse; per «Approva la transazione» tieni premuto.",
+    h2:"Seed di prova pubblici: A 73c5da0a (abandon… about), B 3f635a63 (zoo… wrong), C b8688df1. Seed › Scansiona un SeedQR, poi SeedQR A.",
+    h3:"Scansiona, poi «PSBT di prova»: rivedi, firma, leggi il QR firmato.",h4:"Le PSBT mainnet vengono rifiutate: si firmano solo chiavi m/…'/1'/….",
+    whatT:"Cos'è",what1:"Nel browser gira il codice vero di Seed Max v6 (albero 794a202d, SeedSigner 0.8.8 + 10 patch), in Python (Pyodide). Cambia solo l'hardware: schermo, touch, camera e batteria sono simulati.",
+    what2:"La firma è identica al device: stesso vettore di banco, stessa firma 3044022067b8a52f…b0157201. Ma questa pagina gira su un computer online: è un banco di prova, non un firmatario.",
+    stuck:"Su questo browser (iPhone/iPad: Safari e tutti i browser iOS) il firmware si ferma dopo il primo fotogramma e non riceve i tocchi. Usa Chrome, Edge o Firefox su computer o Android. Per iPhone servirà la versione su GitHub Pages.",
+    nojspi:"Questo browser non può far girare il simulatore: serve WebAssembly JSPI (Chrome o Edge 137+, Firefox 153+, Chromium su Android). Safari non ancora.",
+    start:"Avvio di SeedSigner…",err:"Errore",needscan:"Prima apri «Scansiona» sul device.",noqr:"Nessun QR trovato nell'immagine.",
+    sent:(n)=>n+" fotogrammi mostrati alla camera",webno:"Webcam non disponibile qui (in questa anteprima il browser la blocca). Usa un'immagine o una GIF.",webon:"Webcam accesa"},
+  en: {bar:"SIMULATOR · TESTNET ONLY · NOT A WALLET · never type a real seed into a web page",sim:"simulator",loading:"Starting the firmware…",
+    camT:"Camera",camOff:"Off: open «Scan» on the device to turn it on.",camOn:"On: the device is looking. Choose what to show it.",
+    bPsbt:"Test PSBT (testnet)",bImg:"Image or GIF of a QR…",bWeb:"Webcam",sigT:"Signed PSBT",
+    sigP:"The same as the animated QR on the screen, in base64: paste it into Sparrow (testnet).",copy:"Copy",copied:"Copied",
+    howT:"How to use it",h1:"Tap the screen with a finger or the mouse; hold to «Approve PSBT».",
+    h2:"Public test seeds: A 73c5da0a (abandon… about), B 3f635a63 (zoo… wrong), C b8688df1. Seeds › Scan a SeedQR, then SeedQR A.",
+    h3:"Scan, then «Test PSBT»: review, sign, read the signed QR.",h4:"Mainnet PSBTs are refused: only m/…'/1'/… keys are signed.",
+    whatT:"What it is",what1:"The real Seed Max v6 code (tree 794a202d, SeedSigner 0.8.8 + 10 patches) runs in the browser, in Python (Pyodide). Only the hardware changes: screen, touch, camera and battery are simulated.",
+    what2:"It signs exactly like the device: same bench vector, same signature 3044022067b8a52f…b0157201. But this page runs on an online computer: it is a test bench, not a signer.",
+    stuck:"On this browser (iPhone/iPad: Safari and every iOS browser) the firmware stops after the first frame and gets no touches. Use Chrome, Edge or Firefox on a computer or Android. iPhone will need the GitHub Pages version.",
+    nojspi:"This browser can't run the simulator: it needs WebAssembly JSPI (Chrome or Edge 137+, Firefox 153+, Chromium on Android). Not Safari yet.",
+    start:"Starting SeedSigner…",err:"Error",needscan:"Open «Scan» on the device first.",noqr:"No QR found in the image.",
+    sent:(n)=>n+" frames shown to the camera",webno:"Webcam not available here (this preview's browser blocks it). Use an image or a GIF.",webon:"Webcam on"}
+};
+let lang = (navigator.language||"").toLowerCase().startsWith("it") ? "it" : "en";
+try { const s = localStorage.getItem("ssmax-sim-lang"); if (s === "it" || s === "en") lang = s; } catch (e) {}
+const $ = (id) => document.getElementById(id);
+const tr = (k) => T[lang][k];
+function applyLang() {
+  document.documentElement.lang = lang;
+  for (const el of document.querySelectorAll("[data-i18n]")) { const v = T[lang][el.dataset.i18n]; if (typeof v === "string") el.textContent = v; }
+  $("l-it").setAttribute("aria-pressed", lang === "it"); $("l-en").setAttribute("aria-pressed", lang === "en");
+  setCam(camOn);
+}
+$("l-it").onclick = () => { lang = "it"; try { localStorage.setItem("ssmax-sim-lang", lang); } catch (e) {} applyLang(); };
+$("l-en").onclick = () => { lang = "en"; try { localStorage.setItem("ssmax-sim-lang", lang); } catch (e) {} applyLang(); };
+
+const cv = $("cv"), ctx = cv.getContext("2d");
+const worker = new Worker("worker.js");
+let sent = 0;
+// Shared memory when the page is cross-origin isolated (GitHub Pages + coi-serviceworker):
+// the firmware waits with Atomics.wait and reads touches and camera frames from here.
+const isolated = self.crossOriginIsolated === true && typeof SharedArrayBuffer === "function";
+const useSab = isolated && location.hash !== "#jspi";
+const SAB = useSab ? new SharedArrayBuffer(1 << 20) : null, I = SAB && new Int32Array(SAB), U8 = SAB && new Uint8Array(SAB);
+const RING = 16, RING_N = 64, HDR = 2048, RGB = 6144, tenc = new TextEncoder();
+worker.postMessage({ t: "init", sab: SAB, nojspi: location.hash === "#nojspi" });
+const wake = () => { Atomics.add(I, 0, 1); Atomics.notify(I, 0); };
+let camQ = [], camBusy = false;
+function camPump() {
+  if (!camQ.length) { camBusy = false; return; }
+  camBusy = true;
+  if (Atomics.load(I, 2) === 0) {
+    const m = camQ.shift(), h = tenc.encode(JSON.stringify({ payload: m.payload }));
+    U8.set(h, HDR); I[3] = h.length;
+    if (m.rgb) { U8.set(m.rgb, RGB); I[4] = m.rgb.length; } else I[4] = 0;
+    Atomics.store(I, 2, 1); wake();
+  }
+  setTimeout(camPump, 15);
+}
+const post0 = worker.postMessage.bind(worker);
+worker.postMessage = (m, t) => {
+  sent++;
+  if (!SAB) return post0(m, t);
+  if (m.t === "cam") { camQ.push(m); if (camQ.length > 240) camQ.splice(0, camQ.length - 240); if (!camBusy) camPump(); return; }
+  const w = Atomics.load(I, 1), b = RING + (w % RING_N) * 4;
+  I[b] = m.t === "down" ? 1 : m.t === "move" ? 2 : 3; I[b + 1] = m.x | 0; I[b + 2] = m.y | 0;
+  Atomics.store(I, 1, w + 1); wake();
+};
+worker.onerror = (e) => { $("load").style.display = "grid"; $("load").querySelector("strong").textContent = "Worker"; $("lmsg").textContent = (e.message || "error") + " " + (e.filename || "") + ":" + (e.lineno || ""); };
+let camOn = false, screenName = null, samples = null, alive = false, watch = null;
+fetch("samples.json").then((r) => r.json()).then((j) => { samples = j; });
+
+function setCam(on) {
+  camOn = on;
+  $("cam").classList.toggle("on", on);
+  $("camstate").textContent = on ? tr("camOn") : tr("camOff");
+  if (!on) stopWeb();
+}
+const log = (t) => { $("camlog").textContent = t; };
+
+worker.onmessage = (e) => {
+  const m = e.data;
+  if (m.t === "frame") {
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(m.buf), 480, 320), 0, 0);
+    $("load").style.display = "none";
+    if (!watch) watch = setTimeout(() => { if (!alive) { $("diag").style.color = "var(--warn)"; $("diag").style.fontSize = "15px"; $("diag").textContent = tr("stuck"); } }, 6000);
+  } else if (m.t === "screen") {
+    screenName = m.name; $("scrname").textContent = m.name || "—"; window.simButtons = m.buttons || [];
+    setCam(m.name === "ScanScreen");
+  } else if (m.t === "diag") {
+    alive = true;
+    const d = m.d; $("diag").textContent = "diag · " + (d.mode === "sab" ? "memoria condivisa" : "jspi") + " · jspi " + (d.jspi ? "sì" : "no") + " · isolata " + (isolated ? "sì" : "no") + " · ricevuti " + d.recv + " / inviati " + sent +
+      " · pump " + d.pumps + " · timer " + d.timers + " · frame " + d.frames + " · " + navigator.userAgent.replace(/^Mozilla\/5\.0 /, "");
+  } else if (m.t === "signed") {
+    $("sig").classList.add("show"); $("sigtxt").value = m.b64;
+  } else if (m.t === "status") {
+    if (m.msg === "load") {
+      $("lmsg").textContent = m.label + (m.got ? " · " + (m.got / 1048576).toFixed(1) + " MB" : "");
+      $("prog").firstChild.style.width = m.total ? Math.round(100 * m.got / m.total) + "%" : "15%";
+    } else if (m.msg === "start") { $("lmsg").textContent = tr("start"); $("prog").firstChild.style.width = "100%"; }
+    else if (m.msg === "nojspi") { $("load").querySelector("strong").textContent = tr("err"); $("lmsg").textContent = tr("nojspi"); $("prog").style.display = "none"; }
+    else if (m.msg === "error") { $("load").style.display = "grid"; $("load").querySelector("strong").textContent = tr("err"); $("lmsg").textContent = m.text; }
+  }
+};
+
+// ---- touch ----
+let down = false, lastMove = 0;
+function pt(e) { const r = cv.getBoundingClientRect(); return { x: Math.round((e.clientX - r.left) * 480 / r.width), y: Math.round((e.clientY - r.top) * 320 / r.height) }; }
+cv.addEventListener("pointerdown", (e) => { e.preventDefault(); cv.setPointerCapture(e.pointerId); down = true; const p = pt(e); worker.postMessage({ t: "down", x: p.x, y: p.y }); });
+cv.addEventListener("pointermove", (e) => { if (!down) return; const n = performance.now(); if (n - lastMove < 16) return; lastMove = n; const p = pt(e); worker.postMessage({ t: "move", x: p.x, y: p.y }); });
+const up = () => { if (!down) return; down = false; worker.postMessage({ t: "up" }); };
+cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up); cv.addEventListener("lostpointercapture", up);
+
+// ---- camera: what the device sees ----
+const off = document.createElement("canvas"); off.width = 480; off.height = 320; const octx = off.getContext("2d", { willReadFrequently: true });
+function toRGB(rgba) { const out = new Uint8Array(480 * 320 * 3); for (let i = 0, j = 0; i < rgba.length; i += 4) { out[j++] = rgba[i]; out[j++] = rgba[i + 1]; out[j++] = rgba[i + 2]; } return out; }
+function cover(src, w, h) { // draw like a camera preview: fill 480x320, centered
+  octx.fillStyle = "#222"; octx.fillRect(0, 0, 480, 320);
+  const s = Math.max(480 / w, 320 / h) * 0.9, dw = w * s, dh = h * s;
+  octx.drawImage(src, (480 - dw) / 2, (320 - dh) / 2, dw, dh);
+  return toRGB(octx.getImageData(0, 0, 480, 320).data);
+}
+function decode(src, w, h) {
+  const c = document.createElement("canvas"); c.width = w; c.height = h; const cx = c.getContext("2d", { willReadFrequently: true });
+  cx.fillStyle = "#fff"; cx.fillRect(0, 0, w, h); cx.drawImage(src, 0, 0, w, h);
+  const r = jsQR(cx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: "attemptBoth" });
+  return r ? (r.binaryData && !/^[\x20-\x7e]*$/.test(r.data) ? null : r.data) : null;
+}
+function show(frames, loops) { // frames: [{payload, rgb}]
+  if (!camOn) { log(tr("needscan")); return; }
+  let i = 0; const total = frames.length * loops;
+  const tick = () => { if (!camOn || i >= total) { log(tr("sent")(Math.min(i, total))); return; }
+    const f = frames[i % frames.length]; worker.postMessage({ t: "cam", payload: f.payload, rgb: f.rgb }); i++; setTimeout(tick, 120); };
+  tick();
+}
+function textFrames(list) { return list.map((p) => ({ payload: p, rgb: null })); }
+$("b-psbt").onclick = () => samples && show(textFrames(samples.psbt_tb), 2);
+$("b-sa").onclick = () => samples && show(textFrames([samples.seedqr.A]), 3);
+$("b-sb").onclick = () => samples && show(textFrames([samples.seedqr.B]), 3);
+$("b-sc").onclick = () => samples && show(textFrames([samples.seedqr.C]), 3);
+
+$("f-img").onchange = async (e) => {
+  const file = e.target.files[0]; e.target.value = ""; if (!file) return;
+  if (!camOn) { log(tr("needscan")); return; }
+  const frames = [];
+  try {
+    if ("ImageDecoder" in window && /gif|webp|png/.test(file.type)) {
+      const dec = new ImageDecoder({ data: await file.arrayBuffer(), type: file.type });
+      await dec.tracks.ready; const n = dec.tracks.selectedTrack.frameCount || 1;
+      for (let k = 0; k < n && k < 200; k++) { const { image } = await dec.decode({ frameIndex: k }); const w = image.displayWidth, h = image.displayHeight;
+        frames.push({ payload: decode(image, w, h), rgb: cover(image, w, h) }); image.close(); }
+    } else {
+      const bmp = await createImageBitmap(file); frames.push({ payload: decode(bmp, bmp.width, bmp.height), rgb: cover(bmp, bmp.width, bmp.height) });
+    }
+  } catch (err) { log(String(err)); return; }
+  if (!frames.some((f) => f.payload)) { log(tr("noqr")); return; }
+  show(frames, frames.length > 1 ? 2 : 3);
+};
+
+let stream = null, webTimer = null;
+const vid = document.createElement("video"); vid.playsInline = true; vid.muted = true;
+function stopWeb() { if (webTimer) clearInterval(webTimer); webTimer = null; if (stream) stream.getTracks().forEach((t) => t.stop()); stream = null; }
+$("b-web").onclick = async () => {
+  if (!camOn) { log(tr("needscan")); return; }
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }); }
+  catch (err) { log(tr("webno")); return; }
+  vid.srcObject = stream; await vid.play(); log(tr("webon"));
+  webTimer = setInterval(() => { if (!camOn) return stopWeb(); const w = vid.videoWidth, h = vid.videoHeight; if (!w) return;
+    worker.postMessage({ t: "cam", payload: decode(vid, w, h), rgb: cover(vid, w, h) }); }, 125);
+};
+
+$("b-copy").onclick = async () => { try { await navigator.clipboard.writeText($("sigtxt").value); $("b-copy").textContent = tr("copied"); setTimeout(() => { $("b-copy").textContent = tr("copy"); }, 1500); } catch (e) { $("sigtxt").select(); } };
+applyLang();
+}
+</script>
+</body>
+</html>
