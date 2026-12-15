@@ -34,6 +34,21 @@ Every case needs a malicious or compromised coordinator **and** your approval on
 
 ---
 
+## Simulator
+
+**[Try Seed Max v6.0 in your browser](https://perseo-lab.github.io/seed-max/)**: the real code of the signed `v6.0` tag (tree `794a202d`) runs in the page, in Python with Pyodide. Only the hardware is simulated: the 480×320 touch screen, the camera and the battery. Tap the screen, load a public test seed from a sample SeedQR, scan the test PSBT and get the signed QR back.
+
+**Test networks only. It is not a wallet: never type a real seed into a web page.** The simulator signs only keys on the test coin type (`m/purpose'/1'/...`) and refuses mainnet PSBTs. With the bench vector of the device tests it produces the same signed PSBT, byte for byte, as the Max.
+
+It works in Chrome, Edge, Firefox, Android and on iPhone/iPad; the first load is about 28 MB and the page reloads once. The files are on the [`gh-pages`](../../tree/gh-pages) branch and, as `seed-max-v6.0-simulator.zip` with its signature, in the [v6.0 release](../../releases/tag/v6.0). To check that it runs the code of the tag, from the simulator folder:
+
+```bash
+python3 verify_simulator.py <your clone of this repository> v6.0
+# expected: "106 identical to the tag, 0 different" and "RESULT: the simulator runs the code of v6.0"
+```
+
+---
+
 ## Screens
 
 Every picture below is drawn by the code of the `v6.0` tag at the Max's 480×320 resolution, with the device's own screen classes and fonts: what you see is what the Max shows. The menus and the transaction review come from SeedSigner's screenshot generator; the Seed builder is drawn with the public 12-word test vector below (fingerprint `39d92ab1`), never use it for real funds.
