@@ -36,21 +36,77 @@ Every case needs a malicious or compromised coordinator **and** your approval on
 
 ## Screens
 
-Generated from the code of this repository with SeedSigner's own screenshot generator, at the Max's 480×320 resolution: what you see is what the device draws. (These were generated with v5.15. In v6.0 the transaction review also shows SeedSigner 0.8.8's new warnings.)
+Every picture below is drawn by the code of the `v6.0` tag at the Max's 480×320 resolution, with the device's own screen classes and fonts: what you see is what the Max shows. The menus and the transaction review come from SeedSigner's screenshot generator; the Seed builder is drawn with the public 12-word test vector below (fingerprint `39d92ab1`), never use it for real funds.
+
+### Start and menus
 
 | | | |
 |---|---|---|
-| ![Splash](docs/screenshots/01-splash.png) | ![Home](docs/screenshots/02-home.png) | ![Seed words: only the letters that lead to a BIP-39 word](docs/screenshots/03-word-entry.png) |
-| Splash | Home | Seed words: only the letters that lead to a BIP-39 word |
-| ![Review transaction](docs/screenshots/04-psbt-overview.png) | ![Transaction math](docs/screenshots/05-psbt-math.png) | ![Change verified](docs/screenshots/06-change-verified.png) |
-| Review transaction | Transaction math | Change verified |
-| ![Address verified, whole, in groups of four](docs/screenshots/07-address-verified.png) | ![Tools](docs/screenshots/08-tools.png) | ![Settings on one list](docs/screenshots/09-settings.png) |
-| Address verified, whole, in groups of four | Tools | Settings on one list |
+| ![Splash](docs/screenshots/01-splash.png) | ![Home](docs/screenshots/02-home.png) | ![Tools](docs/screenshots/04-tools.png) |
+| Splash | Home | Tools: the Max's own menu |
+| ![Load a seed](docs/screenshots/03-load-seed.png) | ![Seeds in memory](docs/screenshots/06-seeds-in-memory.png) | ![Settings](docs/screenshots/05-settings.png) |
+| Load a seed: no Electrum, no seed from the camera | Seeds in memory, multisig descriptor | Settings on one list |
 
-```bash
-# regenerate them (in a checkout with the test dependencies installed)
-SEEDSIGNER_SCREENSHOT_RESOLUTION=480x320 python3 -m pytest tests/screenshot_generator/generator.py --locale en
-```
+### Loading a seed
+
+| | | |
+|---|---|---|
+| ![Seed words](docs/screenshots/07-word-entry.png) | ![Passphrase](docs/screenshots/08-passphrase.png) | ![Finalize seed](docs/screenshots/09-finalize-seed.png) |
+| Seed words: only the letters that lead to a BIP-39 word | BIP-39 passphrase | Fingerprint before the seed is used |
+
+### Seed builder: your own entropy, with dice or a coin
+
+Tools › Seed builder. You throw the dice or flip the coin, you type the bits, the device only does the arithmetic of BIP-39 and shows every step so that you can check it by hand.
+
+| | | |
+|---|---|---|
+| ![Seed builder menu](docs/screenshots/builder-01-menu.png) | ![Instructions, page 1](docs/screenshots/builder-guide-1.png) | ![Instructions, two D20](docs/screenshots/builder-guide-3.png) |
+| Seed builder | Instructions: how a word is made of 11 bits | Two twin D20 compared: the best method |
+| ![Typing bits](docs/screenshots/builder-02-bits-typing.png) | ![A word complete](docs/screenshots/builder-03-word-complete.png) | ![Last word with checksum](docs/screenshots/builder-04-last-word-checksum.png) |
+| Typing the bits of word 1 (7 of 11) | 11 bits: index 0339, `clerk` | Last word: 7 bits from you, 4 checksum bits added by the device (dashed) |
+| ![Review of the 12 words](docs/screenshots/builder-05-review.png) | ![Load confirmation](docs/screenshots/builder-06-load-confirm.png) | ![Weak entropy refused](docs/screenshots/builder-07-weak-entropy.png) |
+| Review: words, indices, checksum and fingerprint | Load into the session (RAM only) | All bits equal: refused |
+| ![BIP-39 word list](docs/screenshots/builder-08-word-list.png) | ![Single D6, not advised](docs/screenshots/builder-guide-6.png) | ![Test your seed with the fingerprint](docs/screenshots/builder-guide-7.png) |
+| BIP-39 word list by prefix or by index, with the 11 bits | A single D6: not advised, and why | Test the seed with its fingerprint before using it |
+
+<details>
+<summary>All seven pages of the instructions</summary>
+
+| | | |
+|---|---|---|
+| ![Instructions 1/7](docs/screenshots/builder-guide-1.png) | ![Instructions 2/7](docs/screenshots/builder-guide-2.png) | ![Instructions 3/7](docs/screenshots/builder-guide-3.png) |
+| 1/7 Your seed, made by you | 2/7 Alone, and on paper | 3/7 Two D20 dice |
+| ![Instructions 4/7](docs/screenshots/builder-guide-4.png) | ![Instructions 5/7](docs/screenshots/builder-guide-5.png) | ![Instructions 6/7](docs/screenshots/builder-guide-6.png) |
+| 4/7 Two or three D6 dice | 5/7 A coin | 6/7 A single D6 |
+| ![Instructions 7/7](docs/screenshots/builder-guide-7.png) | | |
+| 7/7 The fingerprint: test your seed | | |
+
+</details>
+
+### Reviewing and signing a transaction
+
+| | | |
+|---|---|---|
+| ![Review transaction](docs/screenshots/psbt-01-overview.png) | ![Transaction math](docs/screenshots/psbt-02-math.png) | ![Will send](docs/screenshots/psbt-03-will-send.png) |
+| Review transaction | Transaction math | Will send: the whole address, in groups of four |
+| ![Change verified](docs/screenshots/psbt-04-change-verified.png) | ![Approve with a long press](docs/screenshots/psbt-05-approve.png) | ![BIP-85 child index](docs/screenshots/bip85-child-index.png) |
+| Your change, verified | Approve: hold the button | BIP-85 child seed: the index |
+
+### SeedSigner 0.8.8's warnings, on the Max
+
+| | | |
+|---|---|---|
+| ![High fee](docs/screenshots/psbt-06-high-fee.png) | ![OP_RETURN burns sats](docs/screenshots/psbt-07-op-return-burn.png) | ![Change at a far-away index](docs/screenshots/psbt-08-distant-change.png) |
+| Fee above 25% of the amount sent | Sats burned in an OP_RETURN (M5) | Change at a far-away index |
+| ![Suspicious transaction](docs/screenshots/psbt-09-suspicious-path.png) | ![Multisig change not verified](docs/screenshots/multisig-03-change-unverified.png) | ![Skip verification](docs/screenshots/multisig-04-skip-warning.png) |
+| Change at a path the wallet never uses: discarded (H1) | Multisig change: verify it with your descriptor | Skipping the check needs a confirmation |
+
+### Multisig
+
+| | | |
+|---|---|---|
+| ![Multisig policy](docs/screenshots/multisig-01-policy.png) | ![Descriptor loaded](docs/screenshots/multisig-02-descriptor-loaded.png) | ![Change not to the wallet: discarded](docs/screenshots/multisig-05-change-not-yours.png) |
+| Multisig coordinator: the policy | Descriptor loaded | Change that is not the wallet's: discarded |
 
 ---
 
